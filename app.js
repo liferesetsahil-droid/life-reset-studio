@@ -1,0 +1,261 @@
+'use strict';
+const $=(id)=>document.getElementById(id);
+const GEM='https://generativelanguage.googleapis.com';
+const CDN={
+ ff:'https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js',
+ wk:'https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/814.ffmpeg.js',
+ core:'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.js',
+ wasm:'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.wasm',
+ mont:'https://cdn.jsdelivr.net/gh/JulietaUla/Montserrat@master/fonts/ttf/Montserrat-ExtraBold.ttf',
+ anton:'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/anton/Anton-Regular.ttf'
+};
+const state={raw:null,ref:null,music:null,plan:null,ff:null,dur:0,w:1080,h:1920,busy:false};
+
+function msg(t,bad){const m=$('msg');m.textContent=t||'';m.className=bad?'err':(t?'ok':'');}
+function prog(p,t){const d=$('progress');d.classList.remove('hidden');$('barFill').style.width=Math.max(0,Math.min(100,p))+'%';if(t)$('progText').textContent=t;}
+const n3=(x)=>Number(x||0).toFixed(3);
+const even=(x)=>Math.round(x/2)*2;
+const key=()=>($('apiKey').value||'').trim();
+
+function loadScript(u){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=u;s.onload=res;s.onerror=()=>rej(new Error('Script load fail: '+u));document.head.appendChild(s);});}
+async function toBlobURL(u){const r=await fetch(u);if(!r.ok)throw new Error('Fetch fail '+r.status+': '+u);return URL.createObjectURL(await r.blob());}
+
+/* ---------- persistence ---------- */
+$('apiKey').value=localStorage.getItem('lr_key')||'';
+$('model').value=localStorage.getItem('lr_model')||'gemini-2.5-flash';
+$('apiKey').addEventListener('change',e=>localStorage.setItem('lr_key',e.target.value.trim()));
+$('model').addEventListener('change',e=>localStorage.setItem('lr_model',e.target.value.trim()));
+
+/* ---------- file inputs ---------- */
+[['rawFile','raw','rawName'],['refFile','ref','refName'],['musicFile','music','musicName']].forEach(([id,slot,nameId])=>{
+ $(id).addEventListener('change',async e=>{
+   const f=e.target.files[0];state[slot]=f||null;$(nameId).textContent=f?('✔ '+f.name):'';
+   if(slot==='raw'&&f){try{await probe(f);}catch(err){msg('Video ki info nahi mili: '+err.message,true);}}
+ });
+});
+function probe(file){return new Promise((res,rej)=>{
+ const v=document.createElement('video');v.preload='metadata';
+ v.onloadedmetadata=()=>{state.dur=v.duration;state.w=v.videoWidth||1080;state.h=v.videoHeight||1920;URL.revokeObjectURL(v.src);res();};
+ v.onerror=()=>rej(new Error('video not readable'));v.src=URL.createObjectURL(file);});}
+
+/* ---------- Gemini upload ---------- */
+async function uploadToGemini(file,k,onProg){
+ const type=file.type||'video/mp4';
+ const start=await fetch(GEM+'/upload/v1beta/files',{method:'POST',headers:{'x-goog-api-key':k,'x-goog-upload-protocol':'resumable','x-goog-upload-command':'start','x-goog-upload-header':'content-type: '+type+', content-length: '+file.size},body:JSON.stringify({file:{display_name:file.name}})});
+ if(!start.ok)throw new Error('Upload start fail: '+start.status+' '+(await start.text()).slice(0,200));
+ const url=start.headers.get('x-goog-upload-url');if(!url)throw new Error('Upload URL nahi mila');
+ const CH=16*1024*1024;let off=0,info=null;
+ while(off<file.size){
+   const end=Math.min(off+CH,file.size);const last=end>=file.size;
+   const body=await file.slice(off,end).arrayBuffer();
+   const up=await fetch(url,{method:'PUT',headers:{'x-goog-upload-command':last?'upload, finalize':'upload','x-goog-upload-offset':String(off)},body});
+   if(!up.ok)throw new Error('Upload fail @'+off+': '+up.status);
+   off=end;if(onProg)onProg(off/file.size);
+   if(last)info=await up.json();
+ }
+ if(!info||!info.file)throw new Error('Upload incomplete');
+ return info;
+}
+async function waitActive(name,k){
+ for(let i=0;i<80;i++){
+   const r=await fetch(GEM+'/v1beta/'+name,{headers:{'x-goog-api-key':k}});
+   if(r.ok){const j=await r.json();if(j.state==='ACTIVE')return j;if(j.state==='FAILED')throw new Error('Video process fail hua');}
+   await new Promise(res=>setTimeout(res,3000));
+ }
+ throw new Error('Video process timeout');
+}
+
+/* ---------- analysis ---------- */
+const SCHEMA={type:'OBJECT',properties:{
+ summary:{type:'STRING'},
+ aspect_ratio:{type:'STRING'},
+ segments:{type:'ARRAY',items:{type:'OBJECT',properties:{start:{type:'NUMBER'},end:{type:'NUMBER'},speed:{type:'NUMBER'},zoom:{type:'NUMBER'},reason:{type:'STRING'}},required:['start','end']}},
+ grade:{type:'OBJECT',properties:{brightness:{type:'NUMBER'},saturation:{type:'NUMBER'},contrast:{type:'NUMBER'},sharpness:{type:'NUMBER'}}},
+ captions:{type:'OBJECT',properties:{enabled:{type:'BOOLEAN'},chunks:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},hl:{type:'BOOLEAN'}},required:['t0','t1','text']}}}},
+ texts:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},position:{type:'STRING'}}}},
+ music_volume:{type:'NUMBER'},
+ unfulfilled:{type:'ARRAY',items:{type:'STRING'}}
+},required:['summary','segments','grade','captions','texts','unfulfilled']};
+
+function INSTR(up,asp){
+ return `You are a professional video editor. Input 1 is the RAW video (the user's own footage that must be edited). Input 2, if present, is a REFERENCE video (an already-edited video whose style, pace and energy the edit should match). Below is the user's prompt describing the edit they want.
+
+USER PROMPT:
+${up||'(no prompt: make a clean, punchy, professional edit with captions)'}
+
+Produce a complete machine-executable edit plan as JSON.
+Rules:
+- segments: the ordered list of KEPT source-time ranges in seconds covering the whole video from start to end. Remove long silences, dead pauses and retakes when a tight, punchy edit is asked (or the reference is fast-paced); otherwise keep the video whole with speed 1. speed: 1 = normal, 0.6-0.9 = slow-mo on impactful moments, 1.05-1.3 = slightly faster for energy. zoom: 1 = none, 1.05-1.25 = punch-in on emphasized points (return to 1 after).
+- captions.enabled true unless the prompt says no captions. chunks: short caption pieces of at most 4 words, with accurate source-time t0/t1 in seconds, text in Hinglish written in LATIN script only (never Devanagari), hl=true on emphasized hook words. Follow the transcription of the actual speech; if speech is unclear, best-effort.
+- texts: short on-screen hook/title/CTA overlays (max 6 words, LATIN script), t0/t1 in seconds, position one of top/center/bottom.
+- grade: bright, saturated, sharp iPhone-style look: brightness 0.00-0.06, saturation 1.10-1.40, contrast 1.05-1.20, sharpness 0.6-1.0, unless the prompt or reference clearly demands otherwise.
+- music_volume: 0 unless music is requested (0.08-0.20 when requested).
+- aspect_ratio: "${asp}".
+- Match the reference video's pace, cut rhythm, caption and text style when a reference is provided.
+- EVERY item the user wrote in the prompt must be addressed by some part of the plan. If something cannot be expressed through cuts, speed, zoom, captions, text overlays, color grade or music, list it in unfulfilled with a one-line reason.
+- All times in seconds as plain numbers. Output only the JSON.`;
+}
+
+async function analyze(){
+ const k=key();
+ if(!state.raw)throw new Error('Pehle raw video daalo');
+ if(!k)throw new Error('Pehle Google AI Studio key daalo (Settings mein)');
+ const parts=[];
+ const up=async(f,label,a,b)=>{prog(a,label);const j=await uploadToGemini(f,k,p=>prog(a+(b-a)*p,label+' '+Math.round(p*100)+'%'));const act=await waitActive(j.file.name,k);return{fileData:{fileUri:act.uri,mimeType:act.mimeType}};};
+ parts.push(await up(state.raw,'Raw video upload ho rahi hai…',2,18));
+ if(state.ref)parts.push(await up(state.ref,'Reference video upload…',18,30));
+ prog(34,'AI dono videos aur prompt padh raha hai… (2-5 min lag sakte hain)');
+ const r=await fetch(GEM+'/v1beta/models/'+encodeURIComponent($('model').value.trim()||'gemini-2.5-flash')+':generateContent',{method:'POST',headers:{'x-goog-api-key':k,'content-type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[...parts,{text:INSTR($('prompt').value.trim(),$('aspect').value)}]}],generationConfig:{temperature:0.35,responseMimeType:'application/json',responseSchema:SCHEMA}})});
+ const j=await r.json();
+ if(!r.ok)throw new Error((j.error&&j.error.message)||('AI error '+r.status));
+ const cand=j.candidates&&j.candidates[0];
+ const txt=cand&&cand.content&&cand.content.parts&&cand.content.parts.map(p=>p.text||'').join('');
+ if(!txt)throw new Error('AI ne khaali jawab diya, dobara try karo');
+ state.plan=JSON.parse(txt);
+}
+
+/* ---------- timeline mapping ---------- */
+function buildMap(segs,dur){
+ const kept=(segs||[]).filter(s=>s&&s.end>s.start).sort((a,b)=>a.start-b.start);
+ const base=kept.length?kept:[{start:0,end:dur||10,speed:1,zoom:1}];
+ const M=base.map(s=>{const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{start:s.start,end:s.end,speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),fStart:0,fLen:(s.end-s.start)/sp};});
+ let acc=0;M.forEach(s=>{s.fStart=acc;acc+=s.fLen;});
+ const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);
+ if(contiguous)M.forEach(s=>{s.fStart=s.start;});
+ const map=(t)=>{for(const s of M){if(t>=s.start-0.02&&t<=s.end+0.02)return s.fStart+(t-s.start)/s.speed;}if(t<M[0].start)return 0;const l=M[M.length-1];return l.fStart+l.fLen;};
+ return {segs:M,map,total:acc};
+}
+
+/* ---------- drawtext ---------- */
+function esc(t){return String(t).replace(/\\/g,'\\\\').replace(/'/g,"\\\\'").replace(/:/g,'\\\\:').replace(/,/g,'\\\\,').replace(/%/g,'\\\\%').replace(/\n/g,' ');}
+function fmtDraw(o){
+ if(!(o.t1>o.t0+0.05)||!o.text)return null;
+ const col=o.hl?'0xFFD60A':'0xFFFFFF';
+ const font=o.font==='anton'?'/anton.ttf':'/mont.ttf';
+ const a=`alpha='if(lt(t,${o.t0.toFixed(2)}+0.1),0,if(lt(t,${o.t1.toFixed(2)}-0.1),1,max(0,(${o.t1.toFixed(2)}-t)/0.1)))'`;
+ return `drawtext=fontfile=${font}:text='${esc(o.text)}':fontsize=${o.fs}:fontcolor=${col}:borderw=${o.border||4}:bordercolor=black@0.85:box=${o.box?1:0}:boxcolor=0x0B0F1A@0.55:boxborderw=14:x=(w-text_w)/2:y=${o.y}:enable='between(t,${o.t0.toFixed(2)},${o.t1.toFixed(2)})':${a}`;
+}
+function tempoChain(s){s=Number(s)||1;if(Math.abs(s-1)<0.01)return'';const p=[];let x=s;while(x<0.5){p.push('atempo=0.5');x/=0.5;}while(x>2){p.push('atempo=2');x/=2;}p.push('atempo='+x.toFixed(4));return p.join(',');}
+
+/* ---------- render graph ---------- */
+function targetDims(){
+ const q=parseInt($('quality').value,10)||1080;const a=$('aspect').value;
+ if(a==='9:16')return[even(q),even(q*16/9)];
+ if(a==='16:9')return[even(q*16/9),even(q)];
+ return[even(q),even(q)];
+}
+function buildGraph(M){
+ const p=state.plan,w=state.w,h=state.h;
+ const[TW,TH]=targetDims();
+ const segs=M.segs,n=segs.length;
+ let g='';const labels=[];
+ segs.forEach((s,i)=>{
+   const z=s.zoom;
+   let v=`[0:v]trim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},setpts=(PTS-STARTPTS)/${s.speed.toFixed(4)}`;
+   if(z>1.02){const sw=even(w*z),sh=even(h*z);v+=`,scale=${sw}:${sh}:flags=lanczos,crop=${even(w)}:${even(h)}`;}
+   g+=v+`[v${i}];`;
+   let a=`[0:a]atrim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},asetpts=PTS-STARTPTS`;
+   const tc=tempoChain(s.speed);if(tc)a+=','+tc;
+   g+=a+`[a${i}];`;
+   labels.push(`[v${i}][a${i}]`);
+ });
+ g+=labels.join('')+`concat=n=${n}:v=1:a=1[cv][ca];`;
+ const gr=p.grade||{};
+ g+=`[cv]eq=brightness=${n3(gr.brightness||0)}:saturation=${n3(gr.saturation==null?1.15:gr.saturation)}:contrast=${n3(gr.contrast==null?1.08:gr.contrast)},unsharp=5:5:${n3(gr.sharpness==null?0.7:gr.sharpness)}[g1];`;
+ g+=`[g1]scale=${TW}:${TH}:force_original_aspect_ratio=increase,crop=${TW}:${TH},setsar=1[g2];`;
+ let cur='g2',idx=0;
+ if($('capToggle').checked&&p.captions&&p.captions.enabled!==false){
+   const fs=Math.round(TH*0.042);
+   for(const c of (p.captions.chunks||[]).slice(0,500)){
+     if(!(c.f1>c.f0)||!c.text)continue;
+     const d=fmtDraw({t0:c.f0,t1:c.f1,text:c.text,hl:c.hl,fs,font:'mont',y:Math.round(TH*0.76),box:1});
+     if(!d)continue;
+     g+=`[${cur}]${d}[c${idx}];`;cur='c'+idx;idx++;
+   }
+ }
+ (p.texts||[]).slice(0,20).forEach((t,i)=>{
+   if(!(t.f1>t.f0)||!t.text)return;
+   const pos=t.position||'center';
+   const y=pos==='top'?Math.round(TH*0.16):pos==='bottom'?Math.round(TH*0.85):Math.round(TH*0.45);
+   const d=fmtDraw({t0:t.f0,t1:t.f1,text:t.text,hl:true,fs:Math.round(TH*0.075),font:'anton',y,border:8,box:0});
+   if(!d)return;
+   g+=`[${cur}]${d}[t${i}];`;cur='t'+i;
+ });
+ g+=`[${cur}]null[vout];`;
+ g+=`[ca]loudnorm=I=-14:TP=-1.5:LRA=11[al];`;
+ const mv=parseFloat($('musVol').value)||0;
+ if(state.music&&mv>0){g+=`[1:a]volume=${mv.toFixed(3)},apad[mm];[al][mm]amix=inputs=2:duration=first:normalize=0[aout];`;}
+ else{g+=`[al]anull[aout];`;}
+ return g;
+}
+
+/* ---------- ffmpeg ---------- */
+async function loadFF(){
+ if(state.ff)return state.ff;
+ await loadScript(CDN.ff);
+ const ff=new window.FFmpegWASM.FFmpeg();
+ ff.on('progress',({progress})=>{if(progress>0&&progress<=1)prog(10+progress*88,'Render chal raha hai… '+Math.round(progress*100)+'%');});
+ await ff.load({coreURL:await toBlobURL(CDN.core),wasmURL:await toBlobURL(CDN.wasm),classWorkerURL:await toBlobURL(CDN.wk)});
+ state.ff=ff;return ff;
+}
+
+async function doRender(){
+ if(!state.plan)throw new Error('Pehle edit plan banao');
+ if(state.raw.size>650*1024*1024)msg('Badi file hai — render slow ya fail ho sakta hai. 10-15 min ki clip se start karo.',true);
+ state.plan.music_volume=parseFloat($('musVol').value)||0;
+ prog(2,'Render engine load ho raha hai…');
+ const ff=await loadFF();
+ prog(6,'Files load ho rahi hain…');
+ await ff.writeFile('raw.mp4',new Uint8Array(await state.raw.arrayBuffer()));
+ if(state.music)await ff.writeFile('music.mp3',new Uint8Array(await state.music.arrayBuffer()));
+ try{await ff.writeFile('mont.ttf',new Uint8Array(await (await fetch(CDN.mont)).arrayBuffer()));
+     await ff.writeFile('anton.ttf',new Uint8Array(await (await fetch(CDN.anton)).arrayBuffer()));}
+ catch(e){msg('Caption font load nahi hua, captions skip ho sakte hain',true);}
+ if(!state.dur)await probe(state.raw);
+ const M=buildMap(state.plan.segments||[],state.dur);
+ const cap=state.plan.captions;
+ if(cap&&cap.chunks)cap.chunks.forEach(c=>{c.f0=M.map(c.t0);c.f1=M.map(c.t1);});
+ (state.plan.texts||[]).forEach(t=>{t.f0=M.map(t.t0);t.f1=M.map(t.t1);});
+ const graph=buildGraph(M);
+ const args=['-y','-i','raw.mp4'];
+ if(state.music)args.push('-i','music.mp3');
+ args.push('-filter_complex',graph,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','final.mp4');
+ await ff.exec(args);
+ prog(97,'Final video pack ho rahi hai…');
+ const data=await ff.readFile('final.mp4');
+ const blob=new Blob([data.buffer],{type:'video/mp4'});
+ const url=URL.createObjectURL(blob);
+ const v=$('outPlayer');v.src=url;v.classList.remove('hidden');
+ const aEl=$('downloadLink');aEl.href=url;aEl.classList.remove('hidden');
+ prog(100,'Done! Neeche dekho aur download karo.');
+}
+
+/* ---------- plan UI ---------- */
+function escH(s){const d=document.createElement('div');d.textContent=String(s);return d.innerHTML;}
+function showPlan(){
+ const p=state.plan;const c=((p.captions&&p.captions.chunks)||[]).length;
+ const n=(p.segments||[]).length;const t=(p.texts||[]).length;
+ let h=`<p>${escH(p.summary||'Edit plan ready hai.')}</p><div class="chips"><span class="chip">${n} segments</span><span class="chip">${c} caption lines</span><span class="chip">${t} text overlays</span></div>`;
+ if(p.unfulfilled&&p.unfulfilled.length)h+=`<div class="warn"><b>Prompt ke ye points is version mein render nahi hue:</b><ul>${p.unfulfilled.map(u=>'<li>'+escH(u)+'</li>').join('')}</ul></div>`;
+ h+=`<label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label>`;
+ $('planView').innerHTML=h;
+ $('planSection').classList.remove('hidden');
+ $('renderBtn').classList.remove('hidden');
+}
+
+/* ---------- buttons ---------- */
+$('analyzeBtn').addEventListener('click',async()=>{
+ if(state.busy)return;state.busy=true;
+ $('analyzeBtn').disabled=true;$('renderBtn').classList.add('hidden');$('planSection').classList.add('hidden');
+ msg('');
+ try{await analyze();showPlan();msg('Plan ready hai! Neeche check karo, phir render karo.');}
+ catch(e){msg(e.message,true);}
+ finally{state.busy=false;$('analyzeBtn').disabled=false;}
+});
+$('renderBtn').addEventListener('click',async()=>{
+ if(state.busy)return;state.busy=true;
+ $('renderBtn').disabled=true;msg('');
+ try{await doRender();msg('Ho gaya! Video neeche player mein hai.');}
+ catch(e){msg('Render fail: '+e.message,true);}
+ finally{state.busy=false;$('renderBtn').disabled=false;}
+});
