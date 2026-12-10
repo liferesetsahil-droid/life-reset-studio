@@ -22,7 +22,7 @@ async function toBlobURL(u){const r=await fetch(u);if(!r.ok)throw new Error('Fet
 
 /* ---------- persistence ---------- */
 $('apiKey').value=localStorage.getItem('lr_key')||'';
-$('model').value=localStorage.getItem('lr_model')||'gemini-2.5-flash';
+$('model').value=localStorage.getItem('lr_model')||'gemini-3.5-flash';
 $('apiKey').addEventListener('change',e=>localStorage.setItem('lr_key',e.target.value.trim()));
 $('model').addEventListener('change',e=>localStorage.setItem('lr_model',e.target.value.trim()));
 
@@ -86,7 +86,7 @@ ${up||'(no prompt: make a clean, punchy, professional edit with captions)'}
 Produce a complete machine-executable edit plan as JSON.
 Rules:
 - segments: the ordered list of KEPT source-time ranges in seconds covering the whole video from start to end. Remove long silences, dead pauses and retakes when a tight, punchy edit is asked (or the reference is fast-paced); otherwise keep the video whole with speed 1. speed: 1 = normal, 0.6-0.9 = slow-mo on impactful moments, 1.05-1.3 = slightly faster for energy. zoom: 1 = none, 1.05-1.25 = punch-in on emphasized points (return to 1 after).
-- captions.enabled true unless the prompt says no captions. chunks: short caption pieces of at most 4 words, with accurate source-time t0/t1 in seconds, text in Hinglish written in LATIN script only (never Devanagari), hl=true on emphasized hook words. Follow the transcription of the actual speech; if speech is unclear, best-effort.
+- captions.enabled true unless the prompt says no captions. chunks: MANDATORY and complete: include the full chunk list for the entire speech of the video, short caption pieces of at most 4 words each, with accurate source-time t0/t1 in seconds taken from the video's actual audio, text in Hinglish written in LATIN script only (never Devanagari), hl=true on emphasized hook words. Follow the transcription of the actual speech; if speech is unclear, best-effort. IMPORTANT: the renderer automatically colors hl caption chunks yellow and supports caption styling fully, so NEVER list caption color, highlight styling or captions in general in unfulfilled.
 - texts: short on-screen hook/title/CTA overlays (max 6 words, LATIN script), t0/t1 in seconds, position one of top/center/bottom.
 - grade: bright, saturated, sharp iPhone-style look: brightness 0.00-0.06, saturation 1.10-1.40, contrast 1.05-1.20, sharpness 0.6-1.0, unless the prompt or reference clearly demands otherwise.
 - music_volume: 0 unless music is requested (0.08-0.20 when requested).
