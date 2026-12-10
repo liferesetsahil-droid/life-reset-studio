@@ -152,3 +152,9 @@ video{width:100%;border-radius:14px;margin:10px 0;background:#000;box-shadow:0 1
   .outrow{flex-direction:row;}
   .hist-item{flex-wrap:wrap;}
 }
+
+/* ---- style DNA feedback ---- */
+.dnaask{display:flex;align-items:center;gap:10px;margin:8px 0 4px;font-size:14px;flex-wrap:wrap;}
+.dnaask span{color:var(--dim);}
+.outrow{flex-wrap:wrap;}
+.outrow .secondary{min-width:31%;}
