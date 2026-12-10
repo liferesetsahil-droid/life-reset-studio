@@ -2,10 +2,6 @@
 const $=(id)=>document.getElementById(id);
 const GEM='https://generativelanguage.googleapis.com';
 const CDN={
- ff:'https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js',
- wk:'https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/814.ffmpeg.js',
- core:'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.js',
- wasm:'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.wasm',
  mont:'https://cdn.jsdelivr.net/gh/JulietaUla/Montserrat@master/fonts/ttf/Montserrat-ExtraBold.ttf',
  anton:'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/anton/Anton-Regular.ttf'
 };
@@ -18,7 +14,6 @@ const even=(x)=>Math.round(x/2)*2;
 const key=()=>($('apiKey').value||'').trim();
 
 function loadScript(u){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=u;s.onload=res;s.onerror=()=>rej(new Error('Script load fail: '+u));document.head.appendChild(s);});}
-async function toBlobURL(u){const r=await fetch(u);if(!r.ok)throw new Error('Fetch fail '+r.status+': '+u);return URL.createObjectURL(await r.blob());}
 
 /* ---------- persistence ---------- */
 $('apiKey').value=localStorage.getItem('lr_key')||'';
@@ -186,16 +181,17 @@ function buildGraph(M){
  const mv=parseFloat($('musVol').value)||0;
  if(state.music&&mv>0){g+=`[1:a]volume=${mv.toFixed(3)},apad[mm];[al][mm]amix=inputs=2:duration=first:normalize=0[aout];`;}
  else{g+=`[al]anull[aout];`;}
- return g;
+ return g.replace(/;+/g,';').replace(/;$/,'');
 }
 
 /* ---------- ffmpeg ---------- */
 async function loadFF(){
  if(state.ff)return state.ff;
- await loadScript(CDN.ff);
+ await loadScript('./vendor/ffmpeg.js');
  const ff=new window.FFmpegWASM.FFmpeg();
+ ff.on('log',({message})=>{try{console.log('FFLOG| '+message);}catch(e){}});
  ff.on('progress',({progress})=>{if(progress>0&&progress<=1)prog(10+progress*88,'Render chal raha hai… '+Math.round(progress*100)+'%');});
- await ff.load({coreURL:await toBlobURL(CDN.core),wasmURL:await toBlobURL(CDN.wasm),classWorkerURL:await toBlobURL(CDN.wk)});
+ await ff.load({coreURL:new URL('vendor/core/ffmpeg-core.js',location.href).href,wasmURL:new URL('vendor/core/ffmpeg-core.wasm',location.href).href});
  state.ff=ff;return ff;
 }
 
@@ -220,9 +216,14 @@ async function doRender(){
  const args=['-y','-i','raw.mp4'];
  if(state.music)args.push('-i','music.mp3');
  args.push('-filter_complex',graph,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','final.mp4');
- await ff.exec(args);
+ const code=await ff.exec(args);
+ console.log('FFEXIT| '+code);
+ let dir=null;try{dir=await ff.listDir('.');}catch(e){}
+ const hasOut=dir&&dir.some?f=>f.name==='final.mp4':false;
+ if(!hasOut)console.error('NO_OUTPUT',JSON.stringify(dir));
  prog(97,'Final video pack ho rahi hai…');
  const data=await ff.readFile('final.mp4');
+ if(!data||!data.length)throw new Error('render output empty, exec fail hua tha');
  const blob=new Blob([data.buffer],{type:'video/mp4'});
  const url=URL.createObjectURL(blob);
  const v=$('outPlayer');v.src=url;v.classList.remove('hidden');
@@ -256,6 +257,6 @@ $('renderBtn').addEventListener('click',async()=>{
  if(state.busy)return;state.busy=true;
  $('renderBtn').disabled=true;msg('');
  try{await doRender();msg('Ho gaya! Video neeche player mein hai.');}
- catch(e){msg('Render fail: '+e.message,true);}
+ catch(e){msg('Render fail: '+((e&&e.message)||(typeof e==='string'?e:(e&&JSON.stringify(e)))||'unknown'),true);console.error('RENDER_ERR',e&&(e.stack||e));}
  finally{state.busy=false;$('renderBtn').disabled=false;}
 });
