@@ -5,7 +5,7 @@ const CDN={
  mont:'https://cdn.jsdelivr.net/gh/JulietaUla/Montserrat@master/fonts/ttf/Montserrat-ExtraBold.ttf',
  anton:'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/anton/Anton-Regular.ttf'
 };
-const state={raw:null,ref:null,music:null,plan:null,ff:null,dur:0,w:1080,h:1920,busy:false,chosenHook:null,hookIdeas:[],vo:null};
+const state={raw:null,clips:[],ref:null,music:null,plan:null,ff:null,dur:0,w:1080,h:1920,busy:false,chosenHook:null,hookIdeas:[],vo:null};
 
 function msg(t,bad){const m=$('msg');m.textContent=t||'';m.className=bad?'err':(t?'ok':'');}
 function prog(p,t){const d=$('progress');d.classList.remove('hidden');$('barFill').style.width=Math.max(0,Math.min(100,p))+'%';if(t)$('progText').textContent=t;}
@@ -115,16 +115,27 @@ $('dnaYes').addEventListener('click',()=>{
 $('dnaNo').addEventListener('click',()=>{$('dnaAsk').classList.add('hidden');});
 
 /* ---------- file inputs ---------- */
-[['rawFile','raw','rawName'],['refFile','ref','refName'],['musicFile','music','musicName']].forEach(([id,slot,nameId])=>{
+function probeMeta(file){return new Promise((res,rej)=>{
+ const v=document.createElement('video');v.preload='metadata';
+ v.onloadedmetadata=()=>{const m={dur:v.duration,w:v.videoWidth||1080,h:v.videoHeight||1920};URL.revokeObjectURL(v.src);res(m);};
+ v.onerror=()=>rej(new Error('video not readable'));v.src=URL.createObjectURL(file);});}
+async function probe(file){const m=await probeMeta(file);state.dur=m.dur;state.w=m.w;state.h=m.h;return m;}
+[['refFile','ref','refName'],['musicFile','music','musicName']].forEach(([id,slot,nameId])=>{
  $(id).addEventListener('change',async e=>{
    const f=e.target.files[0];state[slot]=f||null;$(nameId).textContent=f?('✔ '+f.name):'';
-   if(slot==='raw'&&f){try{await probe(f);}catch(err){msg('Video ki info nahi mili: '+err.message,true);}}
  });
 });
-function probe(file){return new Promise((res,rej)=>{
- const v=document.createElement('video');v.preload='metadata';
- v.onloadedmetadata=()=>{state.dur=v.duration;state.w=v.videoWidth||1080;state.h=v.videoHeight||1920;URL.revokeObjectURL(v.src);res();};
- v.onerror=()=>rej(new Error('video not readable'));v.src=URL.createObjectURL(file);});}
+$('rawFile').addEventListener('change',async e=>{
+ const files=[...e.target.files].slice(0,6);
+ if(!files.length){state.raw=null;state.clips=[];$('rawName').textContent='';return;}
+ state.raw=files[0];
+ state.clips=files.map(f=>({file:f,name:f.name,dur:0,w:0,h:0}));
+ $('rawName').textContent=files.length>1?('✔ '+files.length+' clips — '+files.map(f=>f.name).join(', ').slice(0,90)):('✔ '+files[0].name);
+ try{for(const c of state.clips){const m=await probeMeta(c.file);c.dur=m.dur;c.w=m.w;c.h=m.h;}
+     if(files.length>1){state.dur=state.clips.reduce((a,c)=>a+c.dur,0);msg(files.length+' clips loaded — AI inhe order karega');}
+     else{state.dur=state.clips[0].dur;state.w=state.clips[0].w;state.h=state.clips[0].h;}
+ }catch(err){msg('Video ki info nahi mili: '+err.message,true);}
+});
 
 /* ---------- Gemini upload ---------- */
 async function uploadToGemini(file,k,onProg){
@@ -159,12 +170,12 @@ async function waitActive(name,k){
 const SCHEMA={type:'OBJECT',properties:{
  summary:{type:'STRING'},
  aspect_ratio:{type:'STRING'},
- hook:{type:'OBJECT',properties:{text:{type:'STRING'},t0:{type:'NUMBER'},t1:{type:'NUMBER'}}},
+ hook:{type:'OBJECT',properties:{text:{type:'STRING'},t0:{type:'NUMBER'},t1:{type:'NUMBER'},clip:{type:'INTEGER'}}},
  segments:{type:'ARRAY',items:{type:'OBJECT',properties:{start:{type:'NUMBER'},end:{type:'NUMBER'},speed:{type:'NUMBER'},zoom:{type:'NUMBER'},shake:{type:'NUMBER'},transition:{type:'STRING'},reason:{type:'STRING'}},required:['start','end']}},
- sfx:{type:'ARRAY',items:{type:'OBJECT',properties:{t:{type:'NUMBER'},kind:{type:'STRING'}},required:['t','kind']}},
+ sfx:{type:'ARRAY',items:{type:'OBJECT',properties:{t:{type:'NUMBER'},kind:{type:'STRING'},clip:{type:'INTEGER'}},required:['t','kind']}},
  grade:{type:'OBJECT',properties:{brightness:{type:'NUMBER'},saturation:{type:'NUMBER'},contrast:{type:'NUMBER'},sharpness:{type:'NUMBER'}}},
- captions:{type:'OBJECT',properties:{enabled:{type:'BOOLEAN'},chunks:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},hl:{type:'BOOLEAN'}},required:['t0','t1','text']}}}},
- texts:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},position:{type:'STRING'}}}},
+ captions:{type:'OBJECT',properties:{enabled:{type:'BOOLEAN'},chunks:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},hl:{type:'BOOLEAN'},clip:{type:'INTEGER'}},required:['t0','t1','text']}}}},
+ texts:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},position:{type:'STRING'},clip:{type:'INTEGER'}}}},
  music_volume:{type:'NUMBER'},
  unfulfilled:{type:'ARRAY',items:{type:'STRING'}}
 },required:['summary','segments','grade','captions','texts','unfulfilled']};
@@ -189,6 +200,7 @@ Rules:
 - aspect_ratio: "${asp}".
 - Match the reference video's pace, cut rhythm, caption and text style when a reference is provided.
 - EVERY item the user wrote in the prompt must be addressed by some part of the plan. If something cannot be expressed through cuts, speed, zoom, shake, transitions, sfx, captions, text overlays, color grade or music, list it in unfulfilled with a one-line reason.
+- If more than one raw video is provided, they are CLIPS: the first video is clip 0, the next clip 1, and so on in the given order. In every segment set 'clip' to that clip's index, and ALL times (segment start/end, caption chunk t0/t1, texts, sfx and hook times) are in seconds WITHIN that clip. The segments array order is the final output order: choose the best narrative order, which may use clips out of their given order. Each segment must stay inside one clip. With one video, use clip 0 everywhere (default).
 - All times in seconds as plain numbers. Output only the JSON.`+(chosen?`\n\nIMPORTANT: The user has already chosen this hook line: "`+chosen+`" - use exactly this text as hook.text.`:'');
 }
 
@@ -198,7 +210,11 @@ async function analyze(){
  if(!k)throw new Error('Pehle Google AI Studio key daalo (Settings mein)');
  const parts=[];
  const up=async(f,label,a,b)=>{prog(a,label);const j=await uploadToGemini(f,k,p=>prog(a+(b-a)*p,label+' '+Math.round(p*100)+'%'));const act=await waitActive(j.file.name,k);return{fileData:{fileUri:act.uri,mimeType:act.mimeType}};};
- parts.push(await up(state.raw,'Raw video upload ho rahi hai…',2,18));
+ const nClips=(state.clips&&state.clips.length>1)?state.clips.length:1;
+ for(let i=0;i<nClips;i++){
+   const f=nClips>1?state.clips[i].file:state.raw;
+   parts.push(await up(f,'Clip '+(i+1)+'/'+nClips+' upload ho rahi hai…',2+i*16/nClips,2+(i+1)*16/nClips));
+ }
  if(state.ref)parts.push(await up(state.ref,'Reference video upload…',18,30));
  prog(34,'AI dono videos aur prompt padh raha hai… (2-5 min lag sakte hain)');
  const r=await fetch(GEM+'/v1beta/models/'+encodeURIComponent($('model').value.trim()||'gemini-3.5-flash')+':generateContent',{method:'POST',headers:{'x-goog-api-key':k,'content-type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[...parts,{text:INSTR($('prompt').value.trim(),$('aspect').value,buildDNAText(),state.chosenHook)}]}],generationConfig:{temperature:0.35,responseMimeType:'application/json',responseSchema:SCHEMA}})});
@@ -211,15 +227,17 @@ async function analyze(){
 }
 
 /* ---------- timeline mapping ---------- */
-function buildMap(segs,dur){
- const kept=(segs||[]).filter(s=>s&&s.end>s.start).sort((a,b)=>a.start-b.start);
- const base=kept.length?kept:[{start:0,end:dur||10,speed:1,zoom:1}];
- const M=base.map(s=>{const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{start:s.start,end:s.end,speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),shake:Math.max(0,Math.min(1,Number(s.shake)||0)),transition:s.transition,fStart:0,fLen:(s.end-s.start)/sp};});
+function buildMap(segs,dur,clipDurs){
+ const multi=!!(clipDurs&&clipDurs.length>1);
+ const raw=(segs||[]).filter(s=>s&&s.end>s.start);
+ const kept=multi?raw:raw.slice().sort((a,b)=>a.start-b.start);
+ const base=kept.length?kept:[{clip:0,start:0,end:multi?(clipDurs[0]||10):(dur||10),speed:1,zoom:1}];
+ const M=base.map(s=>{const ci=multi?Math.max(0,Math.min(clipDurs.length-1,Math.round(Number(s.clip)||0))):0;const cd=(multi?clipDurs[ci]:dur)||s.end||10;const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{clip:ci,start:s.start,end:Math.min(s.end,cd),speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),shake:Math.max(0,Math.min(1,Number(s.shake)||0)),transition:s.transition,fStart:0,fLen:(s.end-s.start)/sp};});
  let acc=0;M.forEach(s=>{s.fStart=acc;acc+=s.fLen;});
- const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);
- if(contiguous)M.forEach(s=>{s.fStart=s.start;});
+ if(!multi){const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);if(contiguous)M.forEach(s=>{s.fStart=s.start;});}
  const map=(t)=>{for(const s of M){if(t>=s.start-0.02&&t<=s.end+0.02)return s.fStart+(t-s.start)/s.speed;}if(t<M[0].start)return 0;const l=M[M.length-1];return l.fStart+l.fLen;};
- return {segs:M,map,total:acc};
+ const mapClip=(ci,t)=>{for(const s of M){if(s.clip===(ci||0)&&t>=s.start-0.02&&t<=s.end+0.02)return s.fStart+(t-s.start)/s.speed;}return null;};
+ return {segs:M,map,mapClip,total:acc};
 }
 
 /* ---------- drawtext ---------- */
@@ -243,19 +261,22 @@ function targetDims(){
 function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
  const w=state.w,h=state.h;
  const[TW,TH]=targetDims();
+ const multi=!!M.multi;
  const segs=M.segs,n=segs.length;
  let g='';const labels=[];
  segs.forEach((s,i)=>{
+   const ci=multi?s.clip:0;
    const z=s.zoom;
-   let v=`[0:v]trim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},setpts=(PTS-STARTPTS)/${s.speed.toFixed(4)}`;
+   let v=`[${ci}:v]trim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},setpts=(PTS-STARTPTS)/${s.speed.toFixed(4)}`;
    const shk=Number(s.shake)||0;
    if(shk>0.02){const A=Math.round(Math.min(1,shk)*30);v+=`,crop=iw-${2*A}:ih-${2*A}:x='${A}+${A}*sin(t*27)':y='${A}+${A}*cos(t*23)'`;}
    if(z>1.02){const sw=even(w*z),sh=even(h*z);v+=`,scale=${sw}:${sh}:flags=lanczos,crop=${even(w)}:${even(h)}`;}
    const tr=s.transition;
    if(i>0&&tr==='flash')v+=`,fade=t=in:st=0:d=0.12:color=white`;
    else if(i>0&&tr==='fade')v+=`,fade=t=in:st=0:d=0.2:color=black`;
+   if(multi)v+=`,scale=${TW}:${TH}:force_original_aspect_ratio=increase,crop=${TW}:${TH}`;
    g+=v+`,setsar=1[v${i}];`;
-   let a=`[0:a]atrim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},asetpts=PTS-STARTPTS`;
+   let a=`[${ci}:a]atrim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},asetpts=PTS-STARTPTS`;
    const tc=tempoChain(s.speed);if(tc)a+=','+tc;
    g+=a+`[a${i}];`;
    labels.push(`[v${i}][a${i}]`);
@@ -404,29 +425,36 @@ function makeThumb(url){
 async function doRender(p,label){
  if(!p)throw new Error('Pehle edit plan banao');
  if(!state.raw)throw new Error('Pehle raw video daalo');
- if(state.raw.size>650*1024*1024)msg('Badi file hai — render slow ya fail ho sakta hai. 10-15 min ki clip se start karo.',true);
+ const clips=(state.clips&&state.clips.length>1)?state.clips:[{file:state.raw,dur:state.dur,w:state.w,h:state.h}];
+ const multi=clips.length>1;
+ for(const c of clips)if(c.file.size>650*1024*1024)msg('Badi file hai ('+c.name+') — render slow ya fail ho sakta hai. 10-15 min ki clip se start karo.',true);
  p.music_volume=parseFloat($('musVol').value)||0;
  prog(2,'Render engine load ho raha hai… (page kholna mat band karna)');
  const ff=await loadFF();
  prog(6,'Files load ho rahi hain…');
- await ff.writeFile('raw.mp4',new Uint8Array(await state.raw.arrayBuffer()));
+ for(let i=0;i<clips.length;i++){await ff.writeFile('clip'+i+'.mp4',new Uint8Array(await clips[i].file.arrayBuffer()));}
  if(state.music)await ff.writeFile('music.mp3',new Uint8Array(await state.music.arrayBuffer()));
  try{await ff.writeFile('mont.ttf',new Uint8Array(await (await fetch(CDN.mont)).arrayBuffer()));
      await ff.writeFile('anton.ttf',new Uint8Array(await (await fetch(CDN.anton)).arrayBuffer()));}
  catch(e){msg('Caption font load nahi hua, captions skip ho sakte hain',true);}
- if(!state.dur)await probe(state.raw);
- const M=buildMap(p.segments||[],state.dur);
+ if(!state.dur){let tot=0;for(const c of clips){if(!c.dur){const m=await probeMeta(c.file);c.dur=m.dur;}tot+=c.dur;}state.dur=tot;}
+ const clipDurs=clips.map(c=>c.dur||0);
+ const M=buildMap(p.segments||[],state.dur,multi?clipDurs:null);
+ M.multi=multi;
+ const T=(ci,t)=>multi?M.mapClip(ci,t):M.map(t);
  const cap=p.captions;
- if(cap&&cap.chunks)cap.chunks.forEach(c=>{c.f0=M.map(c.t0);c.f1=M.map(c.t1);});
+ if(cap&&cap.chunks){cap.chunks.forEach(c=>{c.f0=T(c.clip,c.t0);c.f1=T(c.clip,c.t1);});cap.chunks=cap.chunks.filter(c=>c.f0!=null&&c.f1>c.f0);}
  const texts=[...(p.texts||[])];
  if($('hookToggle')&&$('hookToggle').checked&&p.hook&&p.hook.text){
-   texts.unshift({t0:Math.max(0,Number(p.hook.t0)||0),t1:Math.min(3.5,Number(p.hook.t1)||3),text:p.hook.text,position:'top'});
+   const h0=T(p.hook.clip,Math.max(0,Number(p.hook.t0)||0));
+   if(h0!=null)texts.unshift({clip:p.hook.clip,t0:h0,t1:Math.min(h0+3.5,h0+Math.max(0,(Number(p.hook.t1)||3)-(Number(p.hook.t0)||0))),text:p.hook.text,position:'top'});
  }
  p.texts=texts;
- texts.forEach(t=>{t.f0=M.map(t.t0);t.f1=M.map(t.t1);});
+ texts.forEach(t=>{t.f0=T(t.clip,t.t0);t.f1=T(t.clip,t.t1);});
+ p.texts=texts.filter(t=>t.f0!=null&&t.f1>t.f0);
  const sfxList=(p.sfx||[]).slice(0,12)
-   .map(e=>({t:M.map(Number(e.t)||0),kind:(e.kind==='impact'?'impact':'whoosh')}))
-   .filter(e=>e.t>=0.1&&e.t<M.total-0.4);
+   .map(e=>({t:T(e.clip,Number(e.t)||0),kind:(e.kind==='impact'?'impact':'whoosh')}))
+   .filter(e=>e.t!=null&&e.t>=0.1&&e.t<M.total-0.4);
  if(sfxList.length){
    await ff.writeFile('sfx_whoosh.wav',synthSfx('whoosh'));
    await ff.writeFile('sfx_impact.wav',synthSfx('impact'));
@@ -438,7 +466,8 @@ async function doRender(p,label){
  if(sfxList.length){whooshIdx=inIdx++;impactIdx=inIdx++;}
  const bg=buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx);
  const[TW,TH]=targetDims();
- const args=['-y','-i','raw.mp4'];
+ const args=['-y'];
+ for(let i=0;i<clips.length;i++)args.push('-i','clip'+i+'.mp4');
  if(musicIdx>=0)args.push('-i','music.mp3');
  if(voIdx>=0)args.push('-i','vo.webm');
  if(sfxList.length)args.push('-i','sfx_whoosh.wav','-i','sfx_impact.wav');
@@ -467,7 +496,8 @@ function showPlan(){
  const p=state.plan;const c=((p.captions&&p.captions.chunks)||[]).length;
  const n=(p.segments||[]).length;const t=(p.texts||[]).length;
  const dna=getDNA();
- let h=`<p>${escH(p.summary||'Edit plan ready hai.')}</p><div class="chips"><span class="chip">${n} segments</span><span class="chip">${c} caption lines</span><span class="chip">${t} text overlays</span>${(dna&&dna.count)?`<span class="chip">Style DNA · ${dna.count} renders</span>`:''}</div>`;
+ const nClips=(state.clips&&state.clips.length>1)?state.clips.length:0;
+ let h=`<p>${escH(p.summary||'Edit plan ready hai.')}</p><div class="chips">${nClips?`<span class="chip">${nClips} clips</span>`:''}<span class="chip">${n} segments</span><span class="chip">${c} caption lines</span><span class="chip">${t} text overlays</span>${(dna&&dna.count)?`<span class="chip">Style DNA · ${dna.count} renders</span>`:''}</div>`;
  if(p.hook&&p.hook.text)h+=`<div class="hook"><b>Hook line (pehle 3 sec):</b> ${escH(p.hook.text)}</div>`;
  if(p.unfulfilled&&p.unfulfilled.length)h+=`<div class="warn"><b>Prompt ke ye points is version mein render nahi hue:</b><ul>${p.unfulfilled.map(u=>'<li>'+escH(u)+'</li>').join('')}</ul></div>`;
  h+=`<label class="tog"><input type="checkbox" id="hookToggle" checked> Hook line pehle 3 sec dikhao</label><label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog"><input type="checkbox" id="duckToggle" checked> Music auto-ducking (bolne pe music neeche)</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label><label class="tog"><input type="checkbox" id="abToggle"> A/B version: do alag versions banao (double time)</label>`;
