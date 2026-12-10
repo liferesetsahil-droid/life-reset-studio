@@ -214,7 +214,7 @@ async function analyze(){
 function buildMap(segs,dur){
  const kept=(segs||[]).filter(s=>s&&s.end>s.start).sort((a,b)=>a.start-b.start);
  const base=kept.length?kept:[{start:0,end:dur||10,speed:1,zoom:1}];
- const M=base.map(s=>{const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{start:s.start,end:s.end,speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),fStart:0,fLen:(s.end-s.start)/sp};});
+ const M=base.map(s=>{const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{start:s.start,end:s.end,speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),shake:Math.max(0,Math.min(1,Number(s.shake)||0)),transition:s.transition,fStart:0,fLen:(s.end-s.start)/sp};});
  let acc=0;M.forEach(s=>{s.fStart=acc;acc+=s.fLen;});
  const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);
  if(contiguous)M.forEach(s=>{s.fStart=s.start;});
@@ -254,7 +254,7 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx){
    const tr=s.transition;
    if(i>0&&tr==='flash')v+=`,fade=t=in:st=0:d=0.12:color=white`;
    else if(i>0&&tr==='fade')v+=`,fade=t=in:st=0:d=0.2:color=black`;
-   g+=v+`[v${i}];`;
+   g+=v+`,setsar=1[v${i}];`;
    let a=`[0:a]atrim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},asetpts=PTS-STARTPTS`;
    const tc=tempoChain(s.speed);if(tc)a+=','+tc;
    g+=a+`[a${i}];`;
@@ -283,19 +283,19 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx){
    g+=`[${cur}]${d}[t${i}];`;cur='t'+i;
  });
  g+=`[${cur}]null[vout];`;
- g+=`[ca]loudnorm=I=-14:TP=-1.5:LRA=11[al];`;
+ g+=`[ca]loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo[al];`;
  let aOut='al';
  if(sfxList&&sfxList.length){
    sfxList.forEach((s,i)=>{
      const idx=s.kind==='impact'?impactIdx:whooshIdx;
-     g+=`[${idx}:a]aformat=channel_layouts=stereo,volume=0.55,adelay=${Math.round(s.t*1000)}:all=1[s${i}];`;
+     g+=`[${idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.55,adelay=${Math.round(s.t*1000)}:all=1[s${i}];`;
    });
    g+=`[al]${sfxList.map((_,i)=>`[s${i}]`).join('')}amix=inputs=${sfxList.length+1}:duration=first:normalize=0[am];`;
    aOut='am';
  }
  const mv=parseFloat($('musVol').value)||0;
  if(state.music&&mv>0){
-   g+=`[1:a]volume=${mv.toFixed(3)},apad[mm];`;
+   g+=`[1:a]volume=${mv.toFixed(3)},aformat=sample_rates=44100:channel_layouts=stereo,apad[mm];`;
    if($('duckToggle')&&$('duckToggle').checked){
      g+=`[mm]asplit=2[m1][m2];[${aOut}][m1]sidechaincompress=threshold=0.06:ratio=6:attack=10:release=350[duck];[duck][m2]amix=inputs=2:duration=first:normalize=0[aout];`;
    }else{
@@ -432,7 +432,7 @@ async function doRender(p,label){
  const args=['-y','-i','raw.mp4'];
  if(state.music)args.push('-i','music.mp3');
  if(sfxList.length)args.push('-i','sfx_whoosh.wav','-i','sfx_impact.wav');
- args.push('-filter_complex',graph,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','final.mp4');
+ args.push('-filter_complex',graph,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','-ar','44100','final.mp4');
  const code=await ff.exec(args);
  const dir=await ff.listDir('.').catch(()=>[]);
  const hasOut=!!(dir&&dir.some&&dir.some(f=>f.name==='final.mp4'));
