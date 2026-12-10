@@ -120,6 +120,21 @@ function probeMeta(file){return new Promise((res,rej)=>{
  v.onloadedmetadata=()=>{const m={dur:v.duration,w:v.videoWidth||1080,h:v.videoHeight||1920};URL.revokeObjectURL(v.src);res(m);};
  v.onerror=()=>rej(new Error('video not readable'));v.src=URL.createObjectURL(file);});}
 async function probe(file){const m=await probeMeta(file);state.dur=m.dur;state.w=m.w;state.h=m.h;return m;}
+function detectSilence(ff,idx){
+ return new Promise((res)=>{
+   const ranges=[];let cur=null;
+   const onLog=({message})=>{
+     if(!message)return;
+     let m=message.match(/silence_start:\s*(-?[\d.]+)/);
+     if(m)cur=parseFloat(m[1]);
+     m=message.match(/silence_end:\s*([\d.]+)/);
+     if(m&&cur!=null){if(parseFloat(m[1])>cur+0.05)ranges.push({start:Math.max(0,cur),end:parseFloat(m[1])});cur=null;}
+   };
+   try{ff.on('log',onLog);}catch(e){}
+   const done=()=>{try{if(ff.off)ff.off('log',onLog);}catch(e){}if(cur!=null)ranges.push({start:Math.max(0,cur),end:1e9});res(ranges);};
+   ff.exec(['-i','clip'+idx+'.mp4','-af','silencedetect=noise=-35dB:d=0.4','-f','null','-']).then(done).catch(()=>done());
+ });
+}
 [['refFile','ref','refName'],['musicFile','music','musicName']].forEach(([id,slot,nameId])=>{
  $(id).addEventListener('change',async e=>{
    const f=e.target.files[0];state[slot]=f||null;$(nameId).textContent=f?('✔ '+f.name):'';
@@ -171,7 +186,7 @@ const SCHEMA={type:'OBJECT',properties:{
  summary:{type:'STRING'},
  aspect_ratio:{type:'STRING'},
  hook:{type:'OBJECT',properties:{text:{type:'STRING'},t0:{type:'NUMBER'},t1:{type:'NUMBER'},clip:{type:'INTEGER'}}},
- segments:{type:'ARRAY',items:{type:'OBJECT',properties:{start:{type:'NUMBER'},end:{type:'NUMBER'},speed:{type:'NUMBER'},zoom:{type:'NUMBER'},shake:{type:'NUMBER'},transition:{type:'STRING'},reason:{type:'STRING'}},required:['start','end']}},
+ segments:{type:'ARRAY',items:{type:'OBJECT',properties:{start:{type:'NUMBER'},end:{type:'NUMBER'},speed:{type:'NUMBER'},zoom:{type:'NUMBER'},shake:{type:'NUMBER'},transition:{type:'STRING'},ramp:{type:'STRING'},freeze:{type:'NUMBER'},reverse:{type:'BOOLEAN'},reason:{type:'STRING'}},required:['start','end']}},
  sfx:{type:'ARRAY',items:{type:'OBJECT',properties:{t:{type:'NUMBER'},kind:{type:'STRING'},clip:{type:'INTEGER'}},required:['t','kind']}},
  grade:{type:'OBJECT',properties:{brightness:{type:'NUMBER'},saturation:{type:'NUMBER'},contrast:{type:'NUMBER'},sharpness:{type:'NUMBER'}}},
  captions:{type:'OBJECT',properties:{enabled:{type:'BOOLEAN'},chunks:{type:'ARRAY',items:{type:'OBJECT',properties:{t0:{type:'NUMBER'},t1:{type:'NUMBER'},text:{type:'STRING'},hl:{type:'BOOLEAN'},clip:{type:'INTEGER'}},required:['t0','t1','text']}}}},
@@ -195,6 +210,9 @@ Rules:
 - hook: ONE punchy Hinglish hook line, max 8 words, that grabs attention in the video's opening: show it from t0 (0-0.3s) until at most t1 3.2s. Write it in LATIN script only, never Devanagari. This is the scroll-stopper line for the first 3 seconds.
 - captions.enabled true unless the prompt says no captions. chunks: MANDATORY and complete: include the full chunk list for the entire speech of the video, short caption pieces of at most 4 words each, with accurate source-time t0/t1 in seconds taken from the video's actual audio, text in Hinglish written in LATIN script only (never Devanagari), hl=true on emphasized hook words. Follow the transcription of the actual speech; if speech is unclear, best-effort. IMPORTANT: the renderer automatically colors hl caption chunks yellow and supports caption styling fully, so NEVER list caption color, highlight styling or captions in general in unfulfilled.
 - texts: short on-screen title/CTA overlays (max 6 words, LATIN script), t0/t1 in seconds, position one of top/center/bottom. Do not duplicate the hook line here.
+- speed ramp: set ramp to 'slow-fast' or 'fast-slow' on a segment that should dramatically speed up or slow down within itself (around its base speed); leave it out for flat speed.
+- freeze: set freeze to 0.3-1.5 seconds on at most 2 segments to hold the last frame at the end for emphasis, e.g. after a punchline or key moment.
+- reverse: set reverse true ONLY on a short segment (max 4 seconds) that reads better backwards, like a quick action replay; it will play backwards including its audio.
 - grade: bright, saturated, sharp iPhone-style look: brightness 0.00-0.06, saturation 1.10-1.40, contrast 1.05-1.20, sharpness 0.6-1.0, unless the prompt or reference clearly demands otherwise.
 - music_volume: 0 unless music is requested (0.08-0.20 when requested).
 - aspect_ratio: "${asp}".
@@ -227,14 +245,47 @@ async function analyze(){
 }
 
 /* ---------- timeline mapping ---------- */
-function buildMap(segs,dur,clipDurs){
+function buildMap(segs,dur,clipDurs,opts){
+ opts=opts||{};
  const multi=!!(clipDurs&&clipDurs.length>1);
- const raw=(segs||[]).filter(s=>s&&s.end>s.start);
- const kept=multi?raw:raw.slice().sort((a,b)=>a.start-b.start);
+ let raw=(segs||[]).filter(s=>s&&s.end>s.start);
+ if(opts.jumpCut){
+   const jc=[];const N=opts.jumpCut,G=0.25;
+   for(const s0 of raw){let a=s0.start,first=true;
+     while(s0.end-a>N){jc.push({...s0,start:a,end:a+N,transition:first?s0.transition:'cut'});first=false;a+=N+G;}
+     if(s0.end-a>0.4)jc.push({...s0,start:a,end:s0.end,transition:first?s0.transition:'cut'});
+   }
+   raw=jc;
+ }
+ if(opts.silence&&opts.silence.length){
+   const out=[];
+   for(const s0 of raw){
+     const rs=opts.silence.filter(r=>r.clip===(s0.clip||0)).slice().sort((a,b)=>a.start-b.start);
+     let cur=s0.start;
+     for(const r of rs){
+       if(r.end<=cur+0.05||r.start>=s0.end-0.05)continue;
+       if(r.start>cur+0.15)out.push({...s0,start:cur,end:Math.min(r.start,s0.end)});
+       cur=Math.max(cur,Math.min(r.end,s0.end));
+       if(cur>=s0.end-0.05){cur=s0.end;break;}
+     }
+     if(s0.end-cur>0.15)out.push({...s0,start:cur,end:s0.end});
+   }
+   if(out.length)raw=out;
+ }
+ const exp=[];
+ for(const s0 of raw){
+   const sp=Math.max(0.25,Math.min(3,Number(s0.speed)||1));
+   if((s0.ramp==='slow-fast'||s0.ramp==='fast-slow')&&(s0.end-s0.start)>=0.9){
+     const d=(s0.end-s0.start),third=d/3;
+     const f=s0.ramp==='slow-fast'?[0.65,1,1.5]:[1.5,1,0.65];
+     for(let i=0;i<3;i++)exp.push({...s0,start:s0.start+i*third,end:s0.start+(i+1)*third,speed:Math.max(0.25,Math.min(3,sp*f[i])),transition:i===0?s0.transition:'cut'});
+   }else exp.push(s0);
+ }
+ const kept=multi?exp:exp.slice().sort((a,b)=>a.start-b.start);
  const base=kept.length?kept:[{clip:0,start:0,end:multi?(clipDurs[0]||10):(dur||10),speed:1,zoom:1}];
- const M=base.map(s=>{const ci=multi?Math.max(0,Math.min(clipDurs.length-1,Math.round(Number(s.clip)||0))):0;const cd=(multi?clipDurs[ci]:dur)||s.end||10;const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));return{clip:ci,start:s.start,end:Math.min(s.end,cd),speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),shake:Math.max(0,Math.min(1,Number(s.shake)||0)),transition:s.transition,fStart:0,fLen:(s.end-s.start)/sp};});
+ const M=base.map(s=>{const ci=multi?Math.max(0,Math.min(clipDurs.length-1,Math.round(Number(s.clip)||0))):0;const cd=(multi?clipDurs[ci]:dur)||s.end||10;const sp=Math.max(0.25,Math.min(3,Number(s.speed)||1));const fz=Math.max(0,Math.min(2,Number(s.freeze)||0));return{clip:ci,start:s.start,end:Math.min(s.end,cd),speed:sp,zoom:Math.max(1,Math.min(1.6,Number(s.zoom)||1)),shake:Math.max(0,Math.min(1,Number(s.shake)||0)),transition:s.transition,freeze:fz,rev:(s.reverse===true&&(Math.min(s.end,cd)-s.start)<=6)?1:0,fStart:0,fLen:(Math.min(s.end,cd)-s.start)/sp+fz};});
  let acc=0;M.forEach(s=>{s.fStart=acc;acc+=s.fLen;});
- if(!multi){const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);if(contiguous)M.forEach(s=>{s.fStart=s.start;});}
+ if(!multi&&!M.some(s=>s.freeze>0)){const contiguous=M[0].start<0.2&&M.every((s,i)=>i===0||s.start-M[i-1].end<0.2);if(contiguous)M.forEach(s=>{s.fStart=s.start;});}
  const map=(t)=>{for(const s of M){if(t>=s.start-0.02&&t<=s.end+0.02)return s.fStart+(t-s.start)/s.speed;}if(t<M[0].start)return 0;const l=M[M.length-1];return l.fStart+l.fLen;};
  const mapClip=(ci,t)=>{for(const s of M){if(s.clip===(ci||0)&&t>=s.start-0.02&&t<=s.end+0.02)return s.fStart+(t-s.start)/s.speed;}return null;};
  return {segs:M,map,mapClip,total:acc};
@@ -271,19 +322,23 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
    const shk=Number(s.shake)||0;
    if(shk>0.02){const A=Math.round(Math.min(1,shk)*30);v+=`,crop=iw-${2*A}:ih-${2*A}:x='${A}+${A}*sin(t*27)':y='${A}+${A}*cos(t*23)'`;}
    if(z>1.02){const sw=even(w*z),sh=even(h*z);v+=`,scale=${sw}:${sh}:flags=lanczos,crop=${even(w)}:${even(h)}`;}
+   if(s.rev)v+=`,reverse`;
    const tr=s.transition;
    if(i>0&&tr==='flash')v+=`,fade=t=in:st=0:d=0.12:color=white`;
    else if(i>0&&tr==='fade')v+=`,fade=t=in:st=0:d=0.2:color=black`;
+   if(s.freeze>0)v+=`,tpad=stop_mode=clone:stop_duration=${s.freeze.toFixed(2)}`;
    if(multi)v+=`,scale=${TW}:${TH}:force_original_aspect_ratio=increase,crop=${TW}:${TH}`;
    g+=v+`,setsar=1[v${i}];`;
    let a=`[${ci}:a]atrim=start=${s.start.toFixed(3)}:end=${s.end.toFixed(3)},asetpts=PTS-STARTPTS`;
    const tc=tempoChain(s.speed);if(tc)a+=','+tc;
+   if(s.rev)a+=',areverse';
    g+=a+`[a${i}];`;
    labels.push(`[v${i}][a${i}]`);
  });
  g+=labels.join('')+`concat=n=${n}:v=1:a=1[cv][ca];`;
  const gr=p.grade||{};
- g+=`[cv]eq=brightness=${n3(gr.brightness||0)}:saturation=${n3(gr.saturation==null?1.15:gr.saturation)}:contrast=${n3(gr.contrast==null?1.08:gr.contrast)},unsharp=5:5:${n3(gr.sharpness==null?0.7:gr.sharpness)}[g1];`;
+ const holdTail=$('holdTail')&&$('holdTail').checked;
+ g+=`[cv]${holdTail?'tpad=stop_mode=clone:stop_duration=0.6,':''}eq=brightness=${n3(gr.brightness||0)}:saturation=${n3(gr.saturation==null?1.15:gr.saturation)}:contrast=${n3(gr.contrast==null?1.08:gr.contrast)},unsharp=5:5:${n3(gr.sharpness==null?0.7:gr.sharpness)}[g1];`;
  g+=`[g1]scale=${TW}:${TH}:force_original_aspect_ratio=increase,crop=${TW}:${TH},setsar=1[g2];`;
  let cur='g2',idx=0;
  if($('capToggle').checked&&p.captions&&p.captions.enabled!==false){
@@ -304,7 +359,7 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
    g+=`[${cur}]${d}[t${i}];`;cur='t'+i;
  });
  g+=`[${cur}]null[vout];`;
- g+=`[ca]loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo[al];`;
+ g+=`[ca]${holdTail?'apad=pad_dur=0.6,':''}loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo[al];`;
  let aOut='al';
  if(sfxList&&sfxList.length){
    sfxList.forEach((s,i)=>{
@@ -439,7 +494,15 @@ async function doRender(p,label){
  catch(e){msg('Caption font load nahi hua, captions skip ho sakte hain',true);}
  if(!state.dur){let tot=0;for(const c of clips){if(!c.dur){const m=await probeMeta(c.file);c.dur=m.dur;}tot+=c.dur;}state.dur=tot;}
  const clipDurs=clips.map(c=>c.dur||0);
- const M=buildMap(p.segments||[],state.dur,multi?clipDurs:null);
+ let silenceRanges=[];
+ if($('silenceCut')&&$('silenceCut').checked){
+   for(let i=0;i<clips.length;i++){
+     const rs=await detectSilence(ff,i);
+     rs.forEach(r=>silenceRanges.push({clip:i,start:r.start,end:r.end}));
+   }
+   if(silenceRanges.length)prog(8,'Silence auto-cut: '+silenceRanges.length+' chup hisse hataye…');
+ }
+ const M=buildMap(p.segments||[],state.dur,multi?clipDurs:null,{silence:silenceRanges,jumpCut:($('jumpCut')&&$('jumpCut').value!=='off')?parseFloat($('jumpCut').value):0});
  M.multi=multi;
  const T=(ci,t)=>multi?M.mapClip(ci,t):M.map(t);
  const cap=p.captions;
@@ -485,7 +548,7 @@ async function doRender(p,label){
  $('downloadLink').href=url;$('downloadLink').download=`life-reset-edit-v${label||'A'}.mp4`;
  $('outRow').classList.remove('hidden');
  makeThumb(url).then(b=>{if(b){$('thumbBtn').href=URL.createObjectURL(b);}});
- const durS=M.total.toFixed(1)+'s';
+ const durS=(M.total+(($('holdTail')&&$('holdTail').checked)?0.6:0)).toFixed(1)+'s';
  saveHistory(blob,TW+'x'+TH,durS,label);
  prog(100,'Done! Neeche dekho, download, thumbnail ya caption copy karo.');
 }
@@ -500,7 +563,7 @@ function showPlan(){
  let h=`<p>${escH(p.summary||'Edit plan ready hai.')}</p><div class="chips">${nClips?`<span class="chip">${nClips} clips</span>`:''}<span class="chip">${n} segments</span><span class="chip">${c} caption lines</span><span class="chip">${t} text overlays</span>${(dna&&dna.count)?`<span class="chip">Style DNA · ${dna.count} renders</span>`:''}</div>`;
  if(p.hook&&p.hook.text)h+=`<div class="hook"><b>Hook line (pehle 3 sec):</b> ${escH(p.hook.text)}</div>`;
  if(p.unfulfilled&&p.unfulfilled.length)h+=`<div class="warn"><b>Prompt ke ye points is version mein render nahi hue:</b><ul>${p.unfulfilled.map(u=>'<li>'+escH(u)+'</li>').join('')}</ul></div>`;
- h+=`<label class="tog"><input type="checkbox" id="hookToggle" checked> Hook line pehle 3 sec dikhao</label><label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog"><input type="checkbox" id="duckToggle" checked> Music auto-ducking (bolne pe music neeche)</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label><label class="tog"><input type="checkbox" id="abToggle"> A/B version: do alag versions banao (double time)</label>`;
+ h+=`<label class="tog"><input type="checkbox" id="hookToggle" checked> Hook line pehle 3 sec dikhao</label><label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog"><input type="checkbox" id="duckToggle" checked> Music auto-ducking (bolne pe music neeche)</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label><label class="tog"><input type="checkbox" id="abToggle"> A/B version: do alag versions banao (double time)</label><label class="tog"><input type="checkbox" id="silenceCut"> Silence auto-cut (chup wale hisse hatao)</label><label class="tog">Jump cut har: <select id="jumpCut" style="background:#0e1626;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:2px 6px"><option value="off">off</option><option value="2">2 sec</option><option value="3">3 sec</option><option value="5">5 sec</option></select></label><label class="tog"><input type="checkbox" id="holdTail"> Last frame hold (end pe 0.6s freeze)</label>`;
  $('planView').innerHTML=h;
  $('planSection').classList.remove('hidden');
  $('renderBtn').classList.remove('hidden');
