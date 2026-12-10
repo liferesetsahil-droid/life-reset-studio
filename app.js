@@ -291,6 +291,125 @@ function buildMap(segs,dur,clipDurs,opts){
  return {segs:M,map,mapClip,total:acc};
 }
 
+/* ---------- caption style: presets, word highlight, hinglish fix, emoji ---------- */
+const CAP_DEF={preset:'punchy',size:1,pos:'bottom',karaoke:true,hinglish:true,emoji:true};
+const CAP_PRESETS={
+ punchy:{font:'anton',fsBase:0.055,border:5,box:0},
+ clean:{font:'mont',fsBase:0.042,border:3,box:1},
+ boldbox:{font:'anton',fsBase:0.05,border:3,box:1}
+};
+function loadCapStyle(){try{return Object.assign({},CAP_DEF,JSON.parse(localStorage.getItem('lr_cap')||'{}'));}catch(e){return Object.assign({},CAP_DEF);}}
+function saveCapStyle(){
+ const s={
+  preset:$('capPreset')?$('capPreset').value:'punchy',
+  size:$('capSize')?(parseFloat($('capSize').value)||1):1,
+  pos:$('capPos')?$('capPos').value:'bottom',
+  karaoke:!!($('capKaraoke')&&$('capKaraoke').checked),
+  hinglish:!!($('capHing')&&$('capHing').checked),
+  emoji:!!($('capEmoji')&&$('capEmoji').checked)
+ };
+ try{localStorage.setItem('lr_cap',JSON.stringify(s));}catch(e){}
+ return s;
+}
+function capStyle(){return $('capPreset')?saveCapStyle():loadCapStyle();}
+const HING_FIX={krna:'karna',kr:'kar',krte:'karte',krta:'karta',krti:'karti',krke:'karke',krne:'karne',kro:'karo',krenge:'karenge',krnaa:'karna',hna:'haan',haina:'hai na',nai:'nahi',nhi:'nahi',ni:'nahi',nahii:'nahi',nii:'nahi',tm:'tum',ap:'aap',apko:'aap ko',aapko:'aap ko',mje:'mujhe',muje:'mujhe',hy:'hai',hn:'haan',yr:'yaar',fr:'phir',pr:'par',ldki:'ladki',kese:'kaise',aysa:'aisa',jyada:'zyada',esliye:'isliye',kyonki:'kyunki',kyuki:'kyunki',kyunke:'kyunki',bhut:'bahut',sabko:'sab ko',wrna:'warna',gya:'gaya',huya:'hua'};
+function fixHinglish(t){
+ return String(t).split(/(\s+)/).map(tok=>{
+  if(!tok||/^\s+$/.test(tok))return tok;
+  const m=tok.match(/^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/u);
+  if(!m||!m[2])return tok;
+  let w=m[2];
+  if(w.length>3&&/(.)\1{2,}$/u.test(w))w=w.replace(/(.)\1{2,}$/u,'$1');
+  const rep=HING_FIX[w.toLowerCase()];
+  return m[1]+(rep?rep:w)+m[3];
+ }).join('');
+}
+const EMOJI_MAP=[['paisa','1f4b0'],['paise','1f4b0'],['rupay','1f4b0'],['rupaye','1f4b0'],['money','1f4b0'],['crore','1f4b8'],['ameer','1f4b8'],['rich','1f4b8'],['lakh','1f4b8'],['success','1f680'],['safalta','1f680'],['jeet','1f3c6'],['win','1f3c6'],['trophy','1f3c6'],['gym','1f4aa'],['fitness','1f4aa'],['workout','1f4aa'],['mehnat','1f4aa'],['body','1f4aa'],['zabardast','1f525'],['best','1f525'],['aag','1f525'],['fire','1f525'],['idea','1f4a1'],['dimag','1f4a1'],['brain','1f4a1'],['soch','1f914'],['sochna','1f914'],['think','1f914'],['khush','1f600'],['happy','1f600'],['smile','1f600'],['rona','1f62d'],['sad','1f62d'],['dukh','1f62d'],['pareshan','1f62d'],['padhai','1f4da'],['study','1f4da'],['book','1f4da'],['exam','1f4da'],['dhyan','26a0'],['warning','26a0'],['ruk','26a0'],['careful','26a0'],['shukriya','1f64f'],['thanks','1f64f'],['sahi','2705'],['perfect','2705'],['bilkul','2705'],['done','2705'],['subah','1f31e'],['morning','1f31e'],['raat','1f319'],['night','1f319'],['turant','26a1'],['fast','26a1'],['bijli','26a1'],['chai','2615'],['coffee','2615'],['time','23f0'],['samay','23f0'],['jaldi','23f0'],['late','23f0']];
+function pickEmoji(text){
+ const t=' '+String(text).toLowerCase()+' ';
+ for(const [kw,code] of EMOJI_MAP){
+  if(new RegExp('(^|[^\\p{L}\\p{N}])'+kw.replace(/ /g,'\\s+')+'($|[^\\p{L}\\p{N}])','u').test(t))return code;
+ }
+ return null;
+}
+let _meas=null;
+function measCtx(){if(!_meas){_meas=document.createElement('canvas').getContext('2d');}return _meas;}
+function wrapWords(text,fs,fam,TW,emoFactor){
+ try{const ctx=measCtx();ctx.font=(fam==='anton'?'':'800 ')+fs+'px '+(fam==='anton'?'Anton':'Montserrat');}catch(e){}
+ const raw=String(text).split(/\s+/).filter(Boolean);
+ const gap=fs*0.28,maxW=TW*0.88*(emoFactor||1);
+ const ws=raw.map(t=>({text:t,w:(function(){try{return measCtx().measureText(t).width;}catch(e){return t.length*fs*0.55;}})()}));
+ const wid=a=>a.reduce((x,w)=>x+w.w,0)+gap*Math.max(0,a.length-1);
+ const lines=[];let cur=[],acc=0;
+ for(const w of ws){const add=cur.length?gap+w.w:w.w;
+  if(cur.length&&acc+add>maxW){lines.push(cur);cur=[w];acc=w.w;}else{cur.push(w);acc+=add;}}
+ if(cur.length)lines.push(cur);
+ if(lines.length===2){
+  let go=true;
+  while(go&&lines[0].length>1){
+   const last=lines[0][lines[0].length-1];
+   const w0=wid(lines[0]),nw0=w0-last.w-gap,nw1=last.w+gap+wid(lines[1]);
+   if(nw0>=nw1&&nw1<=maxW){lines[1].unshift(lines[0].pop());}else go=false;
+  }
+ }
+ return lines;
+}
+function capYBase(TH,cs,nLines){
+ const base=cs.pos==='top'?0.12:cs.pos==='center'?0.44:0.72;
+ return Math.round(TH*(base-(Math.max(1,nLines)-1)*0.058));
+}
+function layoutCaptions(p,TW,TH){
+ const cs=capStyle();
+ const pr=CAP_PRESETS[cs.preset]||CAP_PRESETS.punchy;
+ const fs=Math.max(14,Math.round(TH*pr.fsBase*(cs.size||1)));
+ const draws=[],emojis=[];let budget=760;
+ const chunks=((p.captions&&p.captions.chunks)||[]).filter(c=>c.f1>c.f0&&c.text).slice(0,500);
+ for(const c of chunks){
+  const lines=wrapWords(c.text,fs,pr.font,TW,c.emoji?0.76:1);
+  const words=[];
+  lines.forEach((ln,li)=>ln.forEach(w=>words.push({text:w.text,w:w.w,li})));
+  const nL=lines.length,lineH=fs*1.12,y0=capYBase(TH,cs,nL);
+  const tws=words.map(w=>Math.max(1,w.text.length)+1);
+  const tot=tws.reduce((a,b)=>a+b,0),dur=c.f1-c.f0;
+  let acc=c.f0;
+  words.forEach((w,i)=>{w.t0=acc;w.t1=acc+dur*tws[i]/tot;acc=w.t1;});
+  for(const li of Array.from(new Set(words.map(w=>w.li)))){
+   const lw=words.filter(w=>w.li===li);
+   const lwid=lw.reduce((a,w)=>a+w.w,0)+fs*0.28*(lw.length-1);
+   let x=(TW-lwid)/2;
+   for(const w of lw){w.x=x;w.y=y0+li*lineH;x+=w.w+fs*0.28;}
+  }
+  if(cs.karaoke&&words.length&&words.length<=6&&budget>=words.length*2+2){
+   for(const w of words){
+    draws.push({t0:c.f0,t1:c.f1,text:w.text,fs,font:pr.font,color:'0xFFFFFF',border:pr.border,box:0,x:w.x,y:w.y,fade:false});
+    draws.push({t0:w.t0,t1:w.t1,text:w.text,fs,font:pr.font,color:'0xFFD60A',border:pr.border,box:0,x:w.x,y:w.y,fade:false});
+    budget-=2;
+   }
+  }else{
+   for(const li of Array.from(new Set(words.map(w=>w.li)))){
+    const txt=words.filter(w=>w.li===li).map(w=>w.text).join(' ');
+    if(!txt)continue;
+    draws.push({t0:c.f0,t1:c.f1,text:txt,fs,font:pr.font,color:c.hl?'0xFFD60A':'0xFFFFFF',border:pr.border,box:pr.box,center:true,y:y0+li*lineH,fade:true});
+   }
+   budget-=2;
+  }
+  if(c.emoji&&budget>0&&words.length){
+   const last=words[words.length-1];
+   const ex=Math.min(TW-fs-4,last.x+last.w+fs*0.3);
+   emojis.push({code:c.emoji,t0:c.f0,t1:c.f1,x:ex,y:y0+((nL-1)*lineH),fs:Math.max(20,Math.round(fs*1.05))});
+   budget-=1;
+  }
+ }
+ return {draws,emojis};
+}
+function fmtDrawK(o){
+ if(!(o.t1>o.t0+0.05)||!o.text)return null;
+ const font=o.font==='anton'?'/anton.ttf':'/mont.ttf';
+ const x=o.center?'(w-text_w)/2':Math.round(o.x);
+ const a=o.fade?`alpha='if(lt(t,${o.t0.toFixed(2)}+0.08),0,if(lt(t,${o.t1.toFixed(2)}-0.08),1,max(0,(${o.t1.toFixed(2)}-t)/0.08)))'`:'';
+ const base=`drawtext=fontfile=${font}:text='${esc(o.text)}':fontsize=${Math.round(o.fs)}:fontcolor=${o.color}:borderw=${o.border}:bordercolor=black@0.85:box=${o.box?1:0}:boxcolor=0x0B0F1A@0.55:boxborderw=12:x=${x}:y=${Math.round(o.y)}:enable='between(t,${o.t0.toFixed(2)},${o.t1.toFixed(2)})'`;
+ return a?base+':'+a:base;
+}
 /* ---------- drawtext ---------- */
 function esc(t){return String(t).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/:/g,'\\:').replace(/,/g,'\\,').replace(/%/g,'\\%').replace(/\n/g,' ');}
 function fmtDraw(o){
@@ -309,7 +428,7 @@ function targetDims(){
  if(a==='16:9')return[even(q*16/9),even(q)];
  return[even(q),even(q)];
 }
-function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
+function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx,emojiIdx){
  const w=state.w,h=state.h;
  const[TW,TH]=targetDims();
  const multi=!!M.multi;
@@ -341,14 +460,15 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
  g+=`[cv]${holdTail?'tpad=stop_mode=clone:stop_duration=0.6,':''}eq=brightness=${n3(gr.brightness||0)}:saturation=${n3(gr.saturation==null?1.15:gr.saturation)}:contrast=${n3(gr.contrast==null?1.08:gr.contrast)},unsharp=5:5:${n3(gr.sharpness==null?0.7:gr.sharpness)}[g1];`;
  g+=`[g1]scale=${TW}:${TH}:force_original_aspect_ratio=increase,crop=${TW}:${TH},setsar=1[g2];`;
  let cur='g2',idx=0;
- if($('capToggle').checked&&p.captions&&p.captions.enabled!==false){
-   const fs=Math.round(TH*0.042);
-   for(const c of (p.captions.chunks||[]).slice(0,500)){
-     if(!(c.f1>c.f0)||!c.text)continue;
-     const d=fmtDraw({t0:c.f0,t1:c.f1,text:c.text,hl:c.hl,fs,font:'mont',y:Math.round(TH*0.76),box:1});
-     if(!d)continue;
-     g+=`[${cur}]${d}[c${idx}];`;cur='c'+idx;idx++;
+ let capEmojis=[];
+ if($('capToggle')&&$('capToggle').checked&&p.captions&&p.captions.enabled!==false){
+   const L=layoutCaptions(p,TW,TH);
+   for(const d of L.draws){
+     const dd=fmtDrawK(d);
+     if(!dd)continue;
+     g+=`[${cur}]${dd}[c${idx}];`;cur='c'+idx;idx++;
    }
+   capEmojis=L.emojis;
  }
  (p.texts||[]).slice(0,20).forEach((t,i)=>{
    if(!(t.f1>t.f0)||!t.text)return;
@@ -358,6 +478,14 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
    if(!d)return;
    g+=`[${cur}]${d}[t${i}];`;cur='t'+i;
  });
+ if(emojiIdx&&capEmojis&&capEmojis.length){
+   capEmojis.forEach((e,i)=>{
+     const ii=emojiIdx[e.code];
+     if(ii==null)return;
+     g+=`[${ii}:v]scale=${e.fs}:${e.fs}[es${i}];`;
+     g+=`[${cur}][es${i}]overlay=x=${Math.round(e.x)}:y=${Math.round(e.y)}:enable='between(t,${e.t0.toFixed(2)},${e.t1.toFixed(2)})'[ev${i}];`;cur='ev'+i;
+   });
+ }
  g+=`[${cur}]null[vout];`;
  g+=`[ca]${holdTail?'apad=pad_dur=0.6,':''}loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo[al];`;
  let aOut='al';
@@ -383,7 +511,7 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
    g+=`[${voIdx}:a]loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo,apad[vo];[aout][vo]amix=inputs=2:duration=first:normalize=0[aoutF];`;
    audio='aoutF';
  }
- return {graph:g.replace(/;+/g,';').replace(/;$/,''),audio};
+ return {graph:g.replace(/;+/g,';').replace(/;$/,''),audio,emojis:capEmojis};
 }
 
 /* ---------- SFX synth (on-device) ---------- */
@@ -452,6 +580,7 @@ async function renderHistory(){
   $('histList').innerHTML=all.map(r=>`<div class="hist-item"><div class="hi-meta"><b>${escH(fmtDate(r.ts))}${r.ver?' · v'+escH(String(r.ver)):''}</b><span>${(r.size/1048576).toFixed(1)} MB${r.dims?' · '+r.dims:''}${r.dur?' · '+r.dur:''}</span></div><div class="hi-btns"><button class="mini" data-hd="${r.id}">Download</button><button class="mini ghost" data-hx="${r.id}" title="Delete">✕</button></div></div>`).join('');
  }catch(e){console.warn('history read fail',e);}
 }
+$('planView').addEventListener('change',e=>{try{if(e.target&&/^cap/.test(e.target.id||''))saveCapStyle();}catch(err){}});
 $('histList').addEventListener('click',async e=>{
  const hd=e.target.closest('[data-hd]');
  if(hd){const r=await idbGet(Number(hd.dataset.hd));if(r&&r.blob){const u=URL.createObjectURL(r.blob);const a=document.createElement('a');a.href=u;a.download=r.ver?`life-reset-edit-v${r.ver}.mp4`:'life-reset-edit.mp4';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),5000);}return;}
@@ -505,6 +634,9 @@ async function doRender(p,label){
  const M=buildMap(p.segments||[],state.dur,multi?clipDurs:null,{silence:silenceRanges,jumpCut:($('jumpCut')&&$('jumpCut').value!=='off')?parseFloat($('jumpCut').value):0});
  M.multi=multi;
  const T=(ci,t)=>multi?M.mapClip(ci,t):M.map(t);
+ const cs=capStyle();
+ if(p.captions&&p.captions.chunks)for(const c of p.captions.chunks){if(cs.hinglish)c.text=fixHinglish(c.text||'');if(cs.emoji)c.emoji=pickEmoji(c.text||'');}
+ try{await document.fonts.load('100px Anton');await document.fonts.load('800 100px Montserrat');}catch(e){}
  const cap=p.captions;
  if(cap&&cap.chunks){cap.chunks.forEach(c=>{c.f0=T(c.clip,c.t0);c.f1=T(c.clip,c.t1);});cap.chunks=cap.chunks.filter(c=>c.f0!=null&&c.f1>c.f0);}
  const texts=[...(p.texts||[])];
@@ -527,13 +659,22 @@ async function doRender(p,label){
  if(state.music){musicIdx=inIdx++;}
  if(state.vo){voIdx=inIdx++;}
  if(sfxList.length){whooshIdx=inIdx++;impactIdx=inIdx++;}
- const bg=buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx);
+ let emojiIdx=null,emojiCodes=[];
+ if($('capToggle')&&$('capToggle').checked&&p.captions&&p.captions.enabled!==false&&cs.emoji){
+   emojiCodes=Array.from(new Set((p.captions.chunks||[]).map(c=>c.emoji).filter(Boolean)));
+   if(emojiCodes.length){
+     for(const code of emojiCodes){try{await ff.writeFile('e_'+code+'.png',new Uint8Array(await (await fetch('./assets/emoji/'+code+'.png')).arrayBuffer()));}catch(e){}}
+     emojiIdx={};for(const code of emojiCodes)emojiIdx[code]=inIdx++;
+   }
+ }
+ const bg=buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx,emojiIdx);
  const[TW,TH]=targetDims();
  const args=['-y'];
  for(let i=0;i<clips.length;i++)args.push('-i','clip'+i+'.mp4');
  if(musicIdx>=0)args.push('-i','music.mp3');
  if(voIdx>=0)args.push('-i','vo.webm');
  if(sfxList.length)args.push('-i','sfx_whoosh.wav','-i','sfx_impact.wav');
+ for(const code of emojiCodes)args.push('-i','e_'+code+'.png');
  args.push('-filter_complex',bg.graph,'-map','[vout]','-map','['+bg.audio+']','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','-ar','44100','final.mp4');
  const code=await ff.exec(args);
  const dir=await ff.listDir('.').catch(()=>[]);
@@ -563,14 +704,33 @@ function showPlan(){
  let h=`<p>${escH(p.summary||'Edit plan ready hai.')}</p><div class="chips">${nClips?`<span class="chip">${nClips} clips</span>`:''}<span class="chip">${n} segments</span><span class="chip">${c} caption lines</span><span class="chip">${t} text overlays</span>${(dna&&dna.count)?`<span class="chip">Style DNA · ${dna.count} renders</span>`:''}</div>`;
  if(p.hook&&p.hook.text)h+=`<div class="hook"><b>Hook line (pehle 3 sec):</b> ${escH(p.hook.text)}</div>`;
  if(p.unfulfilled&&p.unfulfilled.length)h+=`<div class="warn"><b>Prompt ke ye points is version mein render nahi hue:</b><ul>${p.unfulfilled.map(u=>'<li>'+escH(u)+'</li>').join('')}</ul></div>`;
- h+=`<label class="tog"><input type="checkbox" id="hookToggle" checked> Hook line pehle 3 sec dikhao</label><label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog"><input type="checkbox" id="duckToggle" checked> Music auto-ducking (bolne pe music neeche)</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label><label class="tog"><input type="checkbox" id="abToggle"> A/B version: do alag versions banao (double time)</label><label class="tog"><input type="checkbox" id="silenceCut"> Silence auto-cut (chup wale hisse hatao)</label><label class="tog">Jump cut har: <select id="jumpCut" style="background:#0e1626;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:2px 6px"><option value="off">off</option><option value="2">2 sec</option><option value="3">3 sec</option><option value="5">5 sec</option></select></label><label class="tog"><input type="checkbox" id="holdTail"> Last frame hold (end pe 0.6s freeze)</label>`;
+ h+=`<label class="tog"><input type="checkbox" id="hookToggle" checked> Hook line pehle 3 sec dikhao</label><label class="tog"><input type="checkbox" id="capToggle" checked> Captions render karo</label><label class="tog"><input type="checkbox" id="duckToggle" checked> Music auto-ducking (bolne pe music neeche)</label><label class="tog">Music volume: <input type="range" id="musVol" min="0" max="0.4" step="0.01" value="${p.music_volume==null?0.12:p.music_volume}"></label><label class="tog"><input type="checkbox" id="abToggle"> A/B version: do alag versions banao (double time)</label><label class="tog"><input type="checkbox" id="silenceCut"> Silence auto-cut (chup wale hisse hatao)</label><label class="tog">Jump cut har: <select id="jumpCut" style="background:#0e1626;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:2px 6px"><option value="off">off</option><option value="2">2 sec</option><option value="3">3 sec</option><option value="5">5 sec</option></select></label><label class="tog"><input type="checkbox" id="holdTail"> Last frame hold (end pe 0.6s freeze)</label><label class="tog">Caption style: <select id="capPreset" class="mini-sel"><option value="punchy">Punchy (Anton, yellow)</option><option value="clean">Clean (Montserrat, box)</option><option value="boldbox">Bold Box (Anton, box)</option></select></label><label class="tog">Caption size: <input type="range" id="capSize" min="0.6" max="1.6" step="0.05"></label><label class="tog">Caption position: <select id="capPos" class="mini-sel"><option value="top">Upar</option><option value="center">Beech</option><option value="bottom">Neeche</option></select></label><label class="tog"><input type="checkbox" id="capKaraoke"> Word-by-word highlight (bolte waqt word yellow)</label><label class="tog"><input type="checkbox" id="capHing"> Hinglish spelling auto-fix</label><label class="tog"><input type="checkbox" id="capEmoji"> Emoji auto-add (matlab wale word pe)</label>`;
  $('planView').innerHTML=h;
+ const capS=loadCapStyle();
+ const _sv=(id,v)=>{const el=$(id);if(el)el.value=v;};
+ const _sc=(id,v)=>{const el=$(id);if(el)el.checked=v;};
+ _sv('capPreset',capS.preset);_sv('capSize',capS.size);_sv('capPos',capS.pos);
+ _sc('capKaraoke',capS.karaoke);_sc('capHing',capS.hinglish);_sc('capEmoji',capS.emoji);
  $('planSection').classList.remove('hidden');
  $('renderBtn').classList.remove('hidden');
  $('planSection').scrollIntoView({behavior:'smooth',block:'start'});
 }
 
 /* ---------- buttons ---------- */
+$('autoBtn').addEventListener('click',async()=>{
+ if(state.busy)return;
+ if(!state.raw&&!(state.clips&&state.clips.length)){msg('Pehle video daalo, phir Auto Edit dabao.',true);return;}
+ state.busy=true;$('autoBtn').disabled=true;msg('');
+ try{
+   msg('Auto Edit: plan AI se ban raha hai…');
+   await analyze();
+   showPlan();
+   const sc=$('silenceCut');if(sc)sc.checked=true;
+   msg('Plan ban gaya! Ab final reel render ho rahi hai…');
+   $('renderBtn').click();
+ }catch(e){msg(friendly(e),true);}
+ finally{state.busy=false;$('autoBtn').disabled=false;}
+});
 $('analyzeBtn').addEventListener('click',async()=>{
  if(state.busy)return;state.busy=true;
  $('analyzeBtn').disabled=true;$('renderBtn').classList.add('hidden');$('planSection').classList.add('hidden');
