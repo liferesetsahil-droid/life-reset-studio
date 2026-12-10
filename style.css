@@ -158,3 +158,10 @@ video{width:100%;border-radius:14px;margin:10px 0;background:#000;box-shadow:0 1
 .dnaask span{color:var(--dim);}
 .outrow{flex-wrap:wrap;}
 .outrow .secondary{min-width:31%;}
+
+/* ---- hook ideas + voice-over ---- */
+.hookideas{margin:10px 0 4px;}
+.hookideas .chips{margin-top:8px;}
+.vorow{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;}
+.vorow em{font-style:normal;font-size:13px;color:var(--dim);}
+.hi-chip.sel{outline:2px solid var(--yellow);border-radius:999px;}

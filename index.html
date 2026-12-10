@@ -35,6 +35,7 @@
     <label class="drop small"><input type="file" id="refFile" accept="video/*"><span>Reference video (jaisi editing chahiye)</span></label>
     <label class="drop small"><input type="file" id="musicFile" accept="audio/*"><span>Background music (optional)</span></label>
     <div class="names"><em id="rawName"></em><em id="refName"></em><em id="musicName"></em></div>
+    <div class="vorow"><button id="voRec" class="secondary">Voice-over record karo</button><em id="voName"></em><button id="voClear" class="mini ghost hidden">hatao</button></div>
   </section>
 
   <section class="card">
@@ -51,6 +52,10 @@
         <option value="1440">2K</option>
         <option value="2160">4K (slow)</option>
       </select>
+    </div>
+    <div class="hookideas">
+      <button id="hookIdeasBtn" class="secondary">Hook ideas le ao (AI)</button>
+      <div id="hookIdeas" class="chips"></div>
     </div>
     <div class="presets">
       <div id="presetChips"></div>

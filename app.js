@@ -5,7 +5,7 @@ const CDN={
  mont:'https://cdn.jsdelivr.net/gh/JulietaUla/Montserrat@master/fonts/ttf/Montserrat-ExtraBold.ttf',
  anton:'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/anton/Anton-Regular.ttf'
 };
-const state={raw:null,ref:null,music:null,plan:null,ff:null,dur:0,w:1080,h:1920,busy:false};
+const state={raw:null,ref:null,music:null,plan:null,ff:null,dur:0,w:1080,h:1920,busy:false,chosenHook:null,hookIdeas:[],vo:null};
 
 function msg(t,bad){const m=$('msg');m.textContent=t||'';m.className=bad?'err':(t?'ok':'');}
 function prog(p,t){const d=$('progress');d.classList.remove('hidden');$('barFill').style.width=Math.max(0,Math.min(100,p))+'%';if(t)$('progText').textContent=t;}
@@ -169,7 +169,7 @@ const SCHEMA={type:'OBJECT',properties:{
  unfulfilled:{type:'ARRAY',items:{type:'STRING'}}
 },required:['summary','segments','grade','captions','texts','unfulfilled']};
 
-function INSTR(up,asp,dnaText){
+function INSTR(up,asp,dnaText,chosen){
  return `You are a professional video editor. Input 1 is the RAW video (the user's own footage that must be edited). Input 2, if present, is a REFERENCE video (an already-edited video whose style, pace and energy the edit should match). Below is the user's prompt describing the edit they want.
 
 USER PROMPT:
@@ -189,7 +189,7 @@ Rules:
 - aspect_ratio: "${asp}".
 - Match the reference video's pace, cut rhythm, caption and text style when a reference is provided.
 - EVERY item the user wrote in the prompt must be addressed by some part of the plan. If something cannot be expressed through cuts, speed, zoom, shake, transitions, sfx, captions, text overlays, color grade or music, list it in unfulfilled with a one-line reason.
-- All times in seconds as plain numbers. Output only the JSON.`;
+- All times in seconds as plain numbers. Output only the JSON.`+(chosen?`\n\nIMPORTANT: The user has already chosen this hook line: "`+chosen+`" - use exactly this text as hook.text.`:'');
 }
 
 async function analyze(){
@@ -201,7 +201,7 @@ async function analyze(){
  parts.push(await up(state.raw,'Raw video upload ho rahi hai…',2,18));
  if(state.ref)parts.push(await up(state.ref,'Reference video upload…',18,30));
  prog(34,'AI dono videos aur prompt padh raha hai… (2-5 min lag sakte hain)');
- const r=await fetch(GEM+'/v1beta/models/'+encodeURIComponent($('model').value.trim()||'gemini-3.5-flash')+':generateContent',{method:'POST',headers:{'x-goog-api-key':k,'content-type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[...parts,{text:INSTR($('prompt').value.trim(),$('aspect').value,buildDNAText())}]}],generationConfig:{temperature:0.35,responseMimeType:'application/json',responseSchema:SCHEMA}})});
+ const r=await fetch(GEM+'/v1beta/models/'+encodeURIComponent($('model').value.trim()||'gemini-3.5-flash')+':generateContent',{method:'POST',headers:{'x-goog-api-key':k,'content-type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[...parts,{text:INSTR($('prompt').value.trim(),$('aspect').value,buildDNAText(),state.chosenHook)}]}],generationConfig:{temperature:0.35,responseMimeType:'application/json',responseSchema:SCHEMA}})});
  const j=await r.json();
  if(!r.ok)throw new Error((j.error&&j.error.message)||('AI error '+r.status));
  const cand=j.candidates&&j.candidates[0];
@@ -240,7 +240,7 @@ function targetDims(){
  if(a==='16:9')return[even(q*16/9),even(q)];
  return[even(q),even(q)];
 }
-function buildGraph(M,p,sfxList,whooshIdx,impactIdx){
+function buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx){
  const w=state.w,h=state.h;
  const[TW,TH]=targetDims();
  const segs=M.segs,n=segs.length;
@@ -295,14 +295,19 @@ function buildGraph(M,p,sfxList,whooshIdx,impactIdx){
  }
  const mv=parseFloat($('musVol').value)||0;
  if(state.music&&mv>0){
-   g+=`[1:a]volume=${mv.toFixed(3)},aformat=sample_rates=44100:channel_layouts=stereo,apad[mm];`;
+   g+=`[${musicIdx}:a]volume=${mv.toFixed(3)},aformat=sample_rates=44100:channel_layouts=stereo,apad[mm];`;
    if($('duckToggle')&&$('duckToggle').checked){
      g+=`[mm]asplit=2[m1][m2];[${aOut}][m1]sidechaincompress=threshold=0.06:ratio=6:attack=10:release=350[duck];[duck][m2]amix=inputs=2:duration=first:normalize=0[aout];`;
    }else{
      g+=`[${aOut}][mm]amix=inputs=2:duration=first:normalize=0[aout];`;
    }
  }else{g+=`[${aOut}]anull[aout];`;}
- return g.replace(/;+/g,';').replace(/;$/,'');
+ let audio='aout';
+ if(voIdx!=null&&voIdx>=0){
+   g+=`[${voIdx}:a]loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_rates=44100:channel_layouts=stereo,apad[vo];[aout][vo]amix=inputs=2:duration=first:normalize=0[aoutF];`;
+   audio='aoutF';
+ }
+ return {graph:g.replace(/;+/g,';').replace(/;$/,''),audio};
 }
 
 /* ---------- SFX synth (on-device) ---------- */
@@ -426,13 +431,18 @@ async function doRender(p,label){
    await ff.writeFile('sfx_whoosh.wav',synthSfx('whoosh'));
    await ff.writeFile('sfx_impact.wav',synthSfx('impact'));
  }
- const whooshIdx=state.music?2:1,impactIdx=whooshIdx+1;
- const graph=buildGraph(M,p,sfxList,whooshIdx,impactIdx);
+ if(state.vo)await ff.writeFile('vo.webm',new Uint8Array(await state.vo.arrayBuffer()));
+ let inIdx=1,musicIdx=-1,voIdx=-1,whooshIdx=-1,impactIdx=-1;
+ if(state.music){musicIdx=inIdx++;}
+ if(state.vo){voIdx=inIdx++;}
+ if(sfxList.length){whooshIdx=inIdx++;impactIdx=inIdx++;}
+ const bg=buildGraph(M,p,sfxList,whooshIdx,impactIdx,voIdx,musicIdx);
  const[TW,TH]=targetDims();
  const args=['-y','-i','raw.mp4'];
- if(state.music)args.push('-i','music.mp3');
+ if(musicIdx>=0)args.push('-i','music.mp3');
+ if(voIdx>=0)args.push('-i','vo.webm');
  if(sfxList.length)args.push('-i','sfx_whoosh.wav','-i','sfx_impact.wav');
- args.push('-filter_complex',graph,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','-ar','44100','final.mp4');
+ args.push('-filter_complex',bg.graph,'-map','[vout]','-map','['+bg.audio+']','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-r','30','-c:a','aac','-b:a','192k','-ar','44100','final.mp4');
  const code=await ff.exec(args);
  const dir=await ff.listDir('.').catch(()=>[]);
  const hasOut=!!(dir&&dir.some&&dir.some(f=>f.name==='final.mp4'));
@@ -515,3 +525,57 @@ $('copyCaption').addEventListener('click',async()=>{
 renderPresets();
 renderHistory();
 renderDNAStatus();
+
+/* ---------- hook ideas (AI) ---------- */
+const HOOK_SCHEMA={type:'ARRAY',items:{type:'STRING'}};
+function renderHookIdeas(){
+ const box=$('hookIdeas');
+ if(!state.hookIdeas.length){box.innerHTML='';return;}
+ box.innerHTML=state.hookIdeas.map((h,i)=>`<span class="chip hi-chip${state.chosenHook===h?' sel':''}" data-hi="${i}">${escH(h)}</span>`).join('');
+}
+$('hookIdeasBtn').addEventListener('click',async()=>{
+ const btn=$('hookIdeasBtn');if(btn.disabled)return;btn.disabled=true;
+ try{
+   const k=key();
+   if(!k)throw new Error('Pehle Google AI Studio key daalo (Settings mein)');
+   const up=$('prompt').value.trim();
+   if(!up)throw new Error('Pehle prompt likho — hook usi se banega');
+   btn.textContent='AI hook soch raha hai…';msg('');
+   const ctx=state.plan?('Video plan summary: '+(state.plan.summary||'')+'. Existing hook: '+((state.plan.hook&&state.plan.hook.text)||'none')+'. Opening captions: '+(((state.plan.captions&&state.plan.captions.chunks)||[]).slice(0,6).map(c=>c.text).join(' '))):'No edit plan yet; go only from the prompt below.';
+   const r=await fetch(GEM+'/v1beta/models/'+encodeURIComponent($('model').value.trim()||'gemini-3.5-flash')+':generateContent',{method:'POST',headers:{'x-goog-api-key':k,'content-type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[{text:'You write scroll-stopping Hinglish hook lines for the "Life Reset" self-improvement content brand: bright, punchy, motivational, specific. Context: '+ctx+'\nUser prompt: '+up+'\nWrite 5 different hook lines. Rules: each max 8 words, Hinglish in LATIN script only (never Devanagari), scroll-stopping, no personal/family/age information. Output only the JSON array of 5 strings.'}]}],generationConfig:{temperature:0.9,responseMimeType:'application/json',responseSchema:HOOK_SCHEMA}})});
+   const j=await r.json();
+   if(!r.ok)throw new Error((j.error&&j.error.message)||('AI error '+r.status));
+   const cand=j.candidates&&j.candidates[0];
+   const txt=cand&&cand.content&&cand.content.parts&&cand.content.parts.map(p=>p.text||'').join('');
+   const arr=JSON.parse(txt);
+   if(!Array.isArray(arr)||!arr.length)throw new Error('AI ne ideas nahi diye, dobara try karo');
+   state.hookIdeas=arr.slice(0,5);renderHookIdeas();
+   msg('5 hook ideas ready — tap karke choose karo');
+ }catch(e){msg(friendly(e),true);}
+ finally{btn.disabled=false;btn.textContent='Hook ideas le ao (AI)';}
+});
+$('hookIdeas').addEventListener('click',e=>{
+ const c=e.target.closest('[data-hi]');if(!c)return;
+ const h=state.hookIdeas[+c.dataset.hi];if(!h)return;
+ if(state.plan&&state.plan.hook){state.plan.hook.text=h;showPlan();msg('Hook replace ho gayi: '+h);}
+ else{state.chosenHook=h;renderHookIdeas();msg('Hook choose ho gayi — render pe ye use hogi');}
+});
+
+/* ---------- voice-over ---------- */
+let mediaRec=null,voChunks=[],voStream=null;
+$('voRec').addEventListener('click',async()=>{
+ if(mediaRec&&mediaRec.state==='recording'){mediaRec.stop();return;}
+ try{
+   voStream=await navigator.mediaDevices.getUserMedia({audio:true});
+   mediaRec=new MediaRecorder(voStream);voChunks=[];
+   mediaRec.ondataavailable=ev=>{if(ev.data.size)voChunks.push(ev.data);};
+   mediaRec.onstop=()=>{
+     voStream.getTracks().forEach(t=>t.stop());
+     const blob=new Blob(voChunks,{type:mediaRec.mimeType||'audio/webm'});
+     if(blob.size>1000){state.vo=blob;$('voName').textContent='✔ Voice-over '+(blob.size/1024|0)+' KB';$('voRec').textContent='Dobara record karo';$('voClear').classList.remove('hidden');msg('Voice-over record ho gaya — render mein mix ho jayega');}
+     else{msg('Recording bahut chhoti thi, dobara try karo',true);$('voRec').textContent='Voice-over record karo';}
+   };
+   mediaRec.start();$('voRec').textContent='Recording… rokne ke liye dobara dabao';msg('Recording chal rahi hai…');
+ }catch(e){msg('Mic nahi mila: '+friendly(e),true);}
+});
+$('voClear').addEventListener('click',()=>{state.vo=null;$('voName').textContent='';$('voClear').classList.add('hidden');$('voRec').textContent='Voice-over record karo';});
